@@ -569,10 +569,6 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 #aiSelToolbar,
 #exportInsert { display: none !important; }
 
-/* PDF import is file-based here: the link fetcher needs the local server. */
-#pdfUrlInput,
-#pdfUrlSubmit { display: none !important; }
-.pdf-url-row { justify-content: flex-start; }
 
 /* --- toast --------------------------------------------------- */
 
