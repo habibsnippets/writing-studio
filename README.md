@@ -268,6 +268,7 @@ Canvas shortcuts:
 | `A` | Arrow |
 | `P` | Pen |
 | `Shift + H` | Highlighter |
+| `E` | Eraser |
 | `T` | Text |
 
 ### Fullscreen focus mode

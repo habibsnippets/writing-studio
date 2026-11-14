@@ -97,6 +97,10 @@
     <section class="pane draw-pane" id="drawPane" hidden>
 <div class="draw-surface" id="drawSurface">
           <div class="draw-toolbar">
+            <button class="draw-tools-toggle" id="drawToolsToggle" type="button" aria-expanded="true" aria-controls="drawTools" title="Hide drawing tools">
+              <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              <span>Tools</span>
+            </button>
             <div class="draw-tools" id="drawTools" role="toolbar" aria-label="Drawing tools">
               <button class="draw-tool is-active" data-tool="select" type="button" title="Select (V)" aria-label="Select" aria-keyshortcuts="V">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3.5 19 12l-6.1 1.4L9.7 20 5 3.5Z"/></svg>
@@ -125,6 +129,9 @@
               </button>
               <button class="draw-tool" data-tool="highlight" type="button" title="Highlighter (Shift+H)" aria-label="Highlighter" aria-keyshortcuts="Shift+H">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h6l9.1-9.1a2.3 2.3 0 0 0-3.2-3.2L6.8 16.8 4 20Z"/><path d="m12.9 9.1 4.5 4.5"/></svg>
+              </button>
+              <button class="draw-tool" data-tool="eraser" type="button" title="Eraser (E)" aria-label="Eraser" aria-keyshortcuts="E">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7.6 19.4 9.9-9.9a2 2 0 0 0 0-2.8l-2.2-2.2a2 2 0 0 0-2.8 0l-9.9 9.9a2 2 0 0 0 0 2.8l2.2 2.2a2 2 0 0 0 2.8 0Z"/><path d="M5.2 20.6h15.3"/><path d="m9.4 9.4 5.2 5.2"/></svg>
               </button>
               <button class="draw-tool" data-tool="text" type="button" title="Text (T)" aria-label="Text" aria-keyshortcuts="T">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M12 6v13M9 19h6"/></svg>
@@ -305,7 +312,7 @@
               <span>Pick a shape or the pen above, then drag on the canvas. Drop a screenshot or a PDF, or paste an image with ⌘/Ctrl + V, highlight the parts that matter, then export the area as a PNG.</span>
             </div>
 
-            <div class="draw-hint" id="drawHint">Drag to draw · Drop or paste an image or PDF · Space to pan · V R D O L A P ⇧H X pick a tool</div>
+            <div class="draw-hint" id="drawHint">Drag to draw · Drop or paste an image or PDF · Space to pan · V R D O L A P T E ⇧H X pick a tool</div>
 
             <textarea class="draw-text-editor" id="drawTextEditor" hidden spellcheck="true" aria-label="Diagram text"></textarea>
 

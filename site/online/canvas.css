@@ -105,6 +105,29 @@
   background: var(--bg-soft);
 }
 
+.draw-tools-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--fg-dim);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.draw-tools-toggle:hover { background: var(--wash); border-color: var(--line-hi); color: var(--fg); }
+.draw-tools-toggle svg { transition: transform 0.16s var(--ease); }
+.draw-tools-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
+
+/* Folding the tools row leaves undo/redo and Export within reach. */
+.draw-surface.is-tools-collapsed .draw-tools,
+.draw-surface.is-tools-collapsed .draw-styles { display: none !important; }
+
 .draw-tools,
 .draw-history {
   display: inline-flex;

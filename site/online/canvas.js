@@ -15,7 +15,10 @@ const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 4;
 const GRID = 24;
 const HANDLE = 8;
+/* Eraser brush radius in screen pixels; scaled by zoom when hit-testing. */
+const ERASE_RADIUS = 10;
 const STORE_PREFIX = "writing-studio:canvas:";
+const TOOLS_COLLAPSE_KEY = "writing-studio:draw-tools:collapsed";
 const IMAGE_DB_NAME = "writing-studio";
 const IMAGE_DB_STORE = "images";
 const IMAGE_DB_PREFIX = "idb:";
@@ -79,6 +82,7 @@ const TOOL_KEYS = {
   v: "select", h: "hand",
   r: "rect", d: "diamond", o: "ellipse",
   l: "line", a: "arrow", p: "pen", t: "text",
+  e: "eraser",
   x: "ai",
 };
 
@@ -744,6 +748,7 @@ export function mountCanvas(opts = {}) {
   const el = {
     empty: $("drawEmpty"),
     hint: $("drawHint"),
+    toolsToggle: $("drawToolsToggle"),
     textEditor: $("drawTextEditor"),
     undo: $("drawUndo"),
     redo: $("drawRedo"),
@@ -2432,7 +2437,7 @@ export function mountCanvas(opts = {}) {
   }
 
   function updateHint() {
-    let text = "Drag to draw · Drop or paste an image or PDF · Space to pan · V R D O L A P ⇧H X pick a tool";
+    let text = "Drag to draw · Drop or paste an image or PDF · Space to pan · V R D O L A P T E ⇧H X pick a tool";
     if (state.pending) {
       text = "Click to place the far end · drop it on a shape to connect · Esc to cancel";
     } else if (state.tool === "ai") {
@@ -2445,6 +2450,8 @@ export function mountCanvas(opts = {}) {
       text = "Click to place text · Esc to finish";
     } else if (state.tool === "pen") {
       text = "Drag to draw freehand · V to select · Esc to finish";
+    } else if (state.tool === "eraser") {
+      text = "Drag over elements to erase them · one stroke is one undo · V to select";
     } else if (state.tool === "highlight") {
       text = "Drag over the page to highlight in a straight line (hold Alt for freehand) · pick a colour above · V to select";
     } else if (state.tool === "arrow" || state.tool === "line") {
@@ -2477,6 +2484,18 @@ export function mountCanvas(opts = {}) {
     });
     stage.classList.toggle("is-select", state.tool === "select");
     stage.classList.toggle("is-text", state.tool === "text");
+  }
+
+  /* The tools row folds away under the toolbar's chevron so the canvas can
+     use the height; the choice is remembered for the next visit. */
+  function setToolsCollapsed(collapsed, { persist = true } = {}) {
+    root.classList.toggle("is-tools-collapsed", collapsed);
+    if (el.toolsToggle) {
+      el.toolsToggle.setAttribute("aria-expanded", String(!collapsed));
+      el.toolsToggle.title = collapsed ? "Show drawing tools" : "Hide drawing tools";
+    }
+    if (!persist) return;
+    try { localStorage.setItem(TOOLS_COLLAPSE_KEY, collapsed ? "1" : "0"); } catch {}
   }
 
   function cursorForHandle(name) {
@@ -2647,7 +2666,7 @@ export function mountCanvas(opts = {}) {
   }
 
   function setTool(tool) {
-    if (!["select", "hand", "rect", "diamond", "ellipse", "line", "arrow", "pen", "highlight", "text", "ai"].includes(tool)) return;
+    if (!["select", "hand", "rect", "diamond", "ellipse", "line", "arrow", "pen", "highlight", "eraser", "text", "ai"].includes(tool)) return;
     if (state.editingId) commitText();
     if (state.pending) cancelPendingDraw();
     if (tool === "ai") {
@@ -2843,6 +2862,8 @@ export function mountCanvas(opts = {}) {
       }
     } else if (a?.kind === "pan") {
       state.view = { ...a.view };
+    } else if (a?.kind === "erase" && a.snapshot) {
+      state.elements = JSON.parse(a.snapshot);
     }
 
     state.action = null;
@@ -3216,19 +3237,50 @@ export function mountCanvas(opts = {}) {
 
   /* --- selection helpers ----------------------------------- */
 
-  function deleteSelected() {
-    if (!state.selected.size) return;
-    const removed = new Set(state.selected);
+  /* Drop elements and any connector ends that pointed at them. */
+  function removeElements(removed) {
+    if (!removed.size) return;
     state.elements = state.elements.filter((item) => !removed.has(item.id));
     for (const item of state.elements) {
       if (item.startBinding && removed.has(item.startBinding.id)) item.startBinding = null;
       if (item.endBinding && removed.has(item.endBinding.id)) item.endBinding = null;
     }
-    state.selected.clear();
+    for (const id of removed) state.selected.delete(id);
+  }
+
+  function deleteSelected() {
+    if (!state.selected.size) return;
+    removeElements(new Set(state.selected));
     commitHistory();
     syncStyleUI();
     updateUI();
     render();
+  }
+
+  /* --- eraser ---------------------------------------------- */
+
+  /* The eraser removes whole elements under the brush, so a drag across the
+     canvas clears a run of strokes. The sweep is one history step. */
+  function eraseAtPoint(x, y) {
+    const tol = ERASE_RADIUS / state.view.zoom;
+    const hits = state.elements.filter((item) => hitTest(item, x, y, tol));
+    if (!hits.length) return false;
+    removeElements(new Set(hits.map((item) => item.id)));
+    return true;
+  }
+
+  /* Sample along the pointer's path, so quick drags do not skip elements
+     between two pointer events. */
+  function eraseAlong(from, to) {
+    const distance = Math.hypot(to.x - from.x, to.y - from.y);
+    const step = Math.max(2, ERASE_RADIUS / state.view.zoom / 2);
+    const steps = Math.max(1, Math.ceil(distance / step));
+    let erased = false;
+    for (let i = 1; i <= steps; i++) {
+      const t = i / steps;
+      if (eraseAtPoint(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t)) erased = true;
+    }
+    return erased;
   }
 
   function copySelected() {
@@ -4122,6 +4174,19 @@ export function mountCanvas(opts = {}) {
       return;
     }
 
+    if (state.tool === "eraser") {
+      /* The snapshot lets Esc cancel a swipe that already erased something. */
+      state.action = {
+        kind: "erase",
+        last: { x: p.x, y: p.y },
+        snapshot: JSON.stringify(state.elements),
+        erased: eraseAtPoint(p.x, p.y),
+      };
+      updateCount();
+      render();
+      return;
+    }
+
     if (state.tool !== "select") {
       state.draft = blankElement(state.tool, p.x, p.y, 0, 0, state.style);
       /* Starting a connector on a shape attaches this end to it. */
@@ -4226,6 +4291,14 @@ export function mountCanvas(opts = {}) {
       return;
     }
 
+    if (a.kind === "erase") {
+      if (eraseAlong(a.last, { x: p.x, y: p.y })) a.erased = true;
+      a.last = { x: p.x, y: p.y };
+      updateCount();
+      render();
+      return;
+    }
+
     if (a.kind === "move") {
       updateMove(p, event.shiftKey);
       return;
@@ -4280,6 +4353,12 @@ export function mountCanvas(opts = {}) {
         startPendingDraw(a);
       } else {
         finishDraw();
+      }
+    } else if (a?.kind === "erase") {
+      if (a.erased) {
+        commitHistory();
+        scheduleSave();
+        updateCount();
       }
     } else if ((a?.kind === "move" || a?.kind === "resize") && a.moved) {
       if (a.kind === "resize" && (a.item.type === "arrow" || a.item.type === "line")) {
@@ -4897,6 +4976,15 @@ export function mountCanvas(opts = {}) {
     root.querySelectorAll("[data-tool]").forEach((b) => {
       b.addEventListener("click", () => setTool(b.dataset.tool));
     });
+
+    if (el.toolsToggle) {
+      el.toolsToggle.addEventListener("click", () => {
+        setToolsCollapsed(!root.classList.contains("is-tools-collapsed"));
+      });
+      let collapsed = false;
+      try { collapsed = localStorage.getItem(TOOLS_COLLAPSE_KEY) === "1"; } catch {}
+      setToolsCollapsed(collapsed, { persist: false });
+    }
 
     el.undo.addEventListener("click", undo);
     el.redo.addEventListener("click", redo);
