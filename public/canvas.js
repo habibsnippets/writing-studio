@@ -19,6 +19,7 @@ const HANDLE = 8;
 const ERASE_RADIUS = 10;
 const STORE_PREFIX = "writing-studio:canvas:";
 const TOOLS_COLLAPSE_KEY = "writing-studio:draw-tools:collapsed";
+const STYLE_PANEL_KEY = "writing-studio:draw-tools:panel";
 const IMAGE_DB_NAME = "writing-studio";
 const IMAGE_DB_STORE = "images";
 const IMAGE_DB_PREFIX = "idb:";
@@ -75,6 +76,27 @@ const TOOL_KEYS = {
   l: "line", a: "arrow", p: "pen", t: "text",
   e: "eraser",
   x: "ai",
+};
+
+/* Which style groups each element type (and the tool that draws it) can
+   edit. The style panel only shows the groups that apply, so picking the
+   pen does not offer fill options it cannot use. */
+const STYLE_GROUPS = {
+  rect: ["stroke", "fill", "filltype", "width", "line", "edges", "sketch", "opacity"],
+  diamond: ["stroke", "fill", "filltype", "width", "line", "edges", "sketch", "opacity"],
+  ellipse: ["stroke", "fill", "filltype", "width", "line", "edges", "sketch", "opacity"],
+  line: ["stroke", "width", "line", "path", "start", "end", "opacity"],
+  arrow: ["stroke", "width", "line", "path", "start", "end", "opacity"],
+  pen: ["stroke", "width", "opacity"],
+  highlight: ["stroke", "width", "opacity"],
+  text: ["stroke", "font", "opacity"],
+  image: ["opacity"],
+};
+
+const STYLE_LABELS = {
+  rect: "Rectangle", diamond: "Diamond", ellipse: "Ellipse",
+  line: "Line", arrow: "Arrow", pen: "Pen", highlight: "Highlighter",
+  text: "Text", image: "Image",
 };
 
 const clamp = (n, lo, hi) => Math.min(hi, Math.max(lo, n));
@@ -736,10 +758,18 @@ export function mountCanvas(opts = {}) {
   const stage = $("drawStage");
   const ctx = canvas.getContext("2d");
 
+  /* Where the style panel was left, and whether it is folded down to its
+     header. Kept per browser alongside the toolbar preference. */
+  const panelPrefs = { x: null, y: null, minimized: false };
+
   const el = {
     empty: $("drawEmpty"),
     hint: $("drawHint"),
     toolsToggle: $("drawToolsToggle"),
+    styles: $("drawStyles"),
+    stylePanelTitle: $("stylePanelTitle"),
+    stylePanelHead: $("stylePanelHead"),
+    stylePanelMin: $("stylePanelMin"),
     textEditor: $("drawTextEditor"),
     undo: $("drawUndo"),
     redo: $("drawRedo"),
@@ -2506,6 +2536,7 @@ export function mountCanvas(opts = {}) {
     });
     stage.classList.toggle("is-select", state.tool === "select");
     stage.classList.toggle("is-text", state.tool === "text");
+    syncStylePanel();
   }
 
   /* The tools row folds away under the toolbar's chevron so the canvas can
@@ -2518,6 +2549,90 @@ export function mountCanvas(opts = {}) {
     }
     if (!persist) return;
     try { localStorage.setItem(TOOLS_COLLAPSE_KEY, collapsed ? "1" : "0"); } catch {}
+  }
+
+  /* --- style panel placement -------------------------------- */
+
+  function savePanelPrefs() {
+    try { localStorage.setItem(STYLE_PANEL_KEY, JSON.stringify(panelPrefs)); } catch {}
+  }
+
+  /* Keep the card inside the drawing surface, whatever the window size. */
+  function placeStylePanel(x, y) {
+    if (!el.styles) return;
+    const surface = root.getBoundingClientRect();
+    const area = stage.getBoundingClientRect();
+    const box = el.styles.getBoundingClientRect();
+    /* Stay on the canvas itself, clear of the toolbar above and the status
+       bar below. */
+    const minX = area.left - surface.left + 6;
+    const minY = area.top - surface.top + 6;
+    const maxX = Math.max(minX, area.right - surface.left - box.width - 6);
+    const maxY = Math.max(minY, area.bottom - surface.top - box.height - 6);
+    panelPrefs.x = clamp(x, minX, maxX);
+    panelPrefs.y = clamp(y, minY, maxY);
+    el.styles.style.left = `${panelPrefs.x}px`;
+    el.styles.style.top = `${panelPrefs.y}px`;
+    el.styles.style.transform = "none";
+  }
+
+  function setStylePanelMinimized(minimized, { persist = true } = {}) {
+    if (!el.styles) return;
+    panelPrefs.minimized = minimized;
+    el.styles.classList.toggle("is-minimized", minimized);
+    if (el.stylePanelMin) {
+      el.stylePanelMin.setAttribute("aria-expanded", String(!minimized));
+      el.stylePanelMin.title = minimized ? "Expand style panel" : "Minimise style panel";
+    }
+    if (persist) savePanelPrefs();
+  }
+
+  function restorePanelPrefs() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(STYLE_PANEL_KEY) || "null"); } catch {}
+    if (!saved || typeof saved !== "object") return;
+    if (Number.isFinite(saved.x) && Number.isFinite(saved.y)) {
+      panelPrefs.x = saved.x;
+      panelPrefs.y = saved.y;
+      el.styles.style.left = `${saved.x}px`;
+      el.styles.style.top = `${saved.y}px`;
+      el.styles.style.transform = "none";
+    }
+    setStylePanelMinimized(Boolean(saved.minimized), { persist: false });
+  }
+
+  function initStylePanelDrag() {
+    if (!el.stylePanelHead) return;
+    el.stylePanelHead.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || event.target.closest("button")) return;
+      const surface = root.getBoundingClientRect();
+      const box = el.styles.getBoundingClientRect();
+      const start = { x: event.clientX, y: event.clientY };
+      const origin = { x: box.left - surface.left, y: box.top - surface.top };
+      const move = (e) => {
+        placeStylePanel(origin.x + e.clientX - start.x, origin.y + e.clientY - start.y);
+      };
+      const end = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", end);
+        window.removeEventListener("pointercancel", end);
+        el.stylePanelHead.classList.remove("is-dragging");
+        savePanelPrefs();
+      };
+      el.stylePanelHead.classList.add("is-dragging");
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", end);
+      window.addEventListener("pointercancel", end);
+      event.preventDefault();
+    });
+
+    el.stylePanelMin?.addEventListener("click", () => {
+      setStylePanelMinimized(!el.styles.classList.contains("is-minimized"));
+    });
+
+    window.addEventListener("resize", () => {
+      if (panelPrefs.x !== null) placeStylePanel(panelPrefs.x, panelPrefs.y);
+    });
   }
 
   function cursorForHandle(name) {
@@ -2811,16 +2926,11 @@ export function mountCanvas(opts = {}) {
 
     state.elements.push(item);
 
-    /* Do not leave a new shape selected. The select tool is active, but
-       the move cursor/handles only appear after the user deliberately
-       clicks the shape. That keeps a fresh shape out of "drag mode", so
-       a double-click inside it can start typing immediately. Freehand
-       drawing stays active so several strokes can be drawn in a row. */
+    /* Do not leave a new shape selected, and keep the drawing tool active
+       so several shapes can be drawn in a row — the tool only changes when
+       the user picks another one or presses Esc. The move cursor/handles
+       appear once the shape is clicked with the select tool. */
     state.selected.clear();
-    if (item.type !== "pen" && item.type !== "highlight") {
-      state.tool = "select";
-      syncToolUI();
-    }
 
     commitHistory();
     syncStyleUI();
@@ -3162,9 +3272,7 @@ export function mountCanvas(opts = {}) {
   function startNewTextAt(p) {
     const item = blankElement("text", p.x, p.y, 0, 0, state.style);
     state.elements.push(item);
-    state.tool = "select";
     state.selected = new Set([item.id]);
-    syncToolUI();
     startTextEdit(item, true);
     updateUI();
     render();
@@ -3175,7 +3283,6 @@ export function mountCanvas(opts = {}) {
     state.editingId = item.id;
     state.editingNew = !!isNew;
     state.selected = new Set([item.id]);
-    state.tool = "select";
     syncToolUI();
     syncStyleUI();
 
@@ -4820,6 +4927,44 @@ export function mountCanvas(opts = {}) {
     });
   }
 
+  /* The style panel is a floating card over the canvas. It appears only
+     while the active tool, or the current selection, has styles to edit,
+     so drawing mode opens with just the toolbar. */
+  function styleTargets() {
+    const items = selected();
+    if (items.length) {
+      const types = new Set(items.map((item) => item.type));
+      const label = items.length > 1
+        ? `${items.length} selected`
+        : STYLE_LABELS[items[0].type] || "Selection";
+      return { types, label };
+    }
+    if (STYLE_GROUPS[state.tool]) {
+      return { types: new Set([state.tool]), label: STYLE_LABELS[state.tool] };
+    }
+    return { types: new Set(), label: "" };
+  }
+
+  function syncStylePanel() {
+    if (!el.styles) return;
+    const { types, label } = styleTargets();
+    const groups = new Set();
+    for (const type of types) {
+      for (const group of STYLE_GROUPS[type] || []) groups.add(group);
+    }
+    el.styles.hidden = groups.size === 0;
+    if (label && el.stylePanelTitle) el.stylePanelTitle.textContent = label;
+    el.styles.querySelectorAll("[data-style]").forEach((group) => {
+      group.hidden = !groups.has(group.dataset.style);
+    });
+    /* A dragged card is measured again after every change, so it stays
+       inside the canvas when a taller tool is picked or the window is
+       resized. */
+    if (!el.styles.hidden && panelPrefs.x !== null) {
+      placeStylePanel(panelPrefs.x, panelPrefs.y);
+    }
+  }
+
   function syncStyleUI() {
     const item = firstSelected();
     const idle = state.tool === "line" && !state.style.endArrowheadTouched
@@ -4859,6 +5004,8 @@ export function mountCanvas(opts = {}) {
 
     el.fontFamily.value = s.fontFamily || "sans";
     el.fontSize.value = String(s.fontSize || 20);
+
+    syncStylePanel();
   }
 
   function applyStyle(patch, { commit = true, live = false } = {}) {
@@ -4998,6 +5145,9 @@ export function mountCanvas(opts = {}) {
     root.querySelectorAll("[data-tool]").forEach((b) => {
       b.addEventListener("click", () => setTool(b.dataset.tool));
     });
+
+    initStylePanelDrag();
+    restorePanelPrefs();
 
     if (el.toolsToggle) {
       el.toolsToggle.addEventListener("click", () => {

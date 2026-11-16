@@ -125,8 +125,7 @@
 .draw-tools-toggle[aria-expanded="false"] svg { transform: rotate(-90deg); }
 
 /* Folding the tools row leaves undo/redo and Export within reach. */
-.draw-surface.is-tools-collapsed .draw-tools,
-.draw-surface.is-tools-collapsed .draw-styles { display: none !important; }
+.draw-surface.is-tools-collapsed .draw-tools { display: none !important; }
 
 .draw-tools,
 .draw-history {
@@ -229,23 +228,85 @@
 }
 .draw-export-btn svg { width: 13px; height: 13px; margin-right: 1px; }
 
-/* --- style bar --------------------------------------------- */
+/* --- style panel ------------------------------------------- */
 
+/* A floating card over the canvas, in the spirit of Excalidraw's island.
+   It only appears while a tool or a selection has styles to edit, so
+   drawing mode opens with just the toolbar. */
 .draw-styles {
+  position: absolute;
+  top: 50%;
+  left: 12px;
+  z-index: 12;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  width: 194px;
+  max-height: calc(100% - 96px);
+  padding: 9px 10px 11px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line-hi);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: 0 18px 38px -18px rgba(45, 34, 18, 0.42);
+}
+.draw-styles[hidden] { display: none !important; }
+
+.style-panel-head {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 5px 13px;
-  padding: 6px 10px;
+  gap: 6px;
+  padding-bottom: 7px;
   border-bottom: 1px solid var(--line);
-  background: var(--panel);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
 }
-
-.style-group {
+.style-panel-head.is-dragging { cursor: grabbing; }
+.style-panel-title {
+  font-family: var(--mono);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--fg-dim);
+}
+.style-panel-min {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: auto;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: none;
+  color: var(--fg-faint);
+}
+.style-panel-min:hover { background: var(--wash); border-color: var(--line); color: var(--fg); }
+.style-panel-min svg { transition: transform 0.16s var(--ease); }
+.style-panel-min[aria-expanded="false"] svg { transform: rotate(180deg); }
+
+/* Minimised, the card is just its title bar, so the canvas is left clear. */
+.draw-styles.is-minimized { padding-bottom: 9px; }
+.draw-styles.is-minimized .style-group { display: none !important; }
+.draw-styles.is-minimized .style-panel-head { padding-bottom: 0; border-bottom: 0; }
+
+/* Each row is its label above the controls, so the card stays narrow
+   enough to sit on the side of the canvas. */
+.style-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 5px;
-  min-height: 24px;
+}
+.style-group[hidden] { display: none !important; }
+.style-group > .style-label {
+  flex: none;
+  width: 100%;
 }
 
 .style-label {
@@ -257,7 +318,13 @@
   white-space: nowrap;
 }
 
-.swatches { display: inline-flex; align-items: center; gap: 3px; }
+/* Five per row keeps the ten stroke colours tidy inside the narrow card. */
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(5, 15px);
+  gap: 4px;
+  place-items: center;
+}
 
 .swatch {
   width: 15px;
@@ -778,7 +845,7 @@
 
 @media (max-width: 900px) {
   .draw-export-btn { margin-left: 0; }
-  .draw-styles { gap: 5px 9px; }
+  .draw-styles { left: 8px; width: 172px; max-height: calc(100% - 72px); }
   .draw-hint { display: none; }
   .export-panel { grid-template-columns: 56px minmax(0, 1fr); width: calc(100% - 16px); }
   .export-thumb-wrap { width: 56px; height: 48px; }

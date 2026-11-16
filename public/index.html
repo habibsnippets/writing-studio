@@ -286,20 +286,27 @@
             </button>
           </div>
 
-          <div class="draw-styles" id="drawStyles" aria-label="Shape styles">
-            <div class="style-group">
+          <div class="draw-styles" id="drawStyles" aria-label="Shape styles" hidden>
+            <div class="style-panel-head" id="stylePanelHead" title="Drag to move the style panel">
+              <span class="style-panel-title" id="stylePanelTitle">Style</span>
+              <button class="style-panel-min" id="stylePanelMin" type="button" aria-expanded="true" title="Minimise style panel" aria-label="Minimise style panel">
+                <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="m4 10 4-4 4 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+            </div>
+
+            <div class="style-group" data-style="stroke">
               <span class="style-label">Stroke</span>
               <div class="swatches" id="strokeSwatches"></div>
               <label class="custom-swatch" title="Custom stroke colour"><input type="color" id="strokeCustom" value="#1e1e1e"></label>
             </div>
 
-            <div class="style-group">
+            <div class="style-group" data-style="fill">
               <span class="style-label">Fill</span>
               <div class="swatches" id="fillSwatches"></div>
               <label class="custom-swatch" title="Custom fill colour"><input type="color" id="fillCustom" value="#a5d8ff"></label>
             </div>
 
-            <div class="style-group">
+            <div class="style-group" data-style="filltype">
               <span class="style-label">Fill type</span>
               <div class="seg" id="fillStyles">
                 <button data-fill="none" type="button" title="No fill">—</button>
@@ -308,7 +315,7 @@
               </div>
             </div>
 
-            <div class="style-group">
+            <div class="style-group" data-style="width">
               <span class="style-label">Width</span>
               <div class="seg" id="strokeWidths">
                 <button data-width="1" type="button" title="Thin"><span class="line-thin" aria-hidden="true"></span></button>
@@ -317,7 +324,7 @@
               </div>
             </div>
 
-            <div class="style-group">
+            <div class="style-group" data-style="line">
               <span class="style-label">Line</span>
               <div class="seg" id="strokeStyles">
                 <button data-stroke="solid" type="button" title="Solid">—</button>
@@ -326,7 +333,7 @@
               </div>
             </div>
 
-            <div class="style-group">
+            <div class="style-group" data-style="path">
               <span class="style-label">Path</span>
               <div class="seg" id="pathStyles">
                 <button data-path="sharp" type="button" title="Straight line">╱</button>
@@ -337,7 +344,7 @@
               </div>
             </div>
 
-            <div class="style-group">
+            <div class="style-group" data-style="start">
               <span class="style-label">Start</span>
               <div class="seg" id="startHeads" aria-label="Mark at the start of a connector">
                 <button data-head="none" type="button" title="No mark at the start">—</button>
@@ -356,7 +363,7 @@
               </div>
             </div>
 
-            <div class="style-group">
+            <div class="style-group" data-style="end">
               <span class="style-label">End</span>
               <div class="seg" id="endHeads" aria-label="Mark at the end of a connector">
                 <button data-head="none" type="button" title="No mark at the end">—</button>
@@ -375,7 +382,7 @@
               </div>
             </div>
 
-            <div class="style-group">
+            <div class="style-group" data-style="edges">
               <span class="style-label">Edges</span>
               <div class="seg" id="edgeStyles">
                 <button data-edge="sharp" type="button" title="Sharp corners" aria-label="Sharp corners">
@@ -387,7 +394,7 @@
               </div>
             </div>
 
-            <div class="style-group">
+            <div class="style-group" data-style="sketch">
               <span class="style-label">Sketch</span>
               <div class="seg" id="roughness">
                 <button data-rough="0" type="button" title="Clean lines">clean</button>
@@ -396,13 +403,13 @@
               </div>
             </div>
 
-            <div class="style-group style-opacity">
+            <div class="style-group style-opacity" data-style="opacity">
               <span class="style-label">Opacity</span>
               <input type="range" id="opacity" min="10" max="100" step="5" value="100" aria-label="Opacity">
               <span class="style-value" id="opacityValue">100%</span>
             </div>
 
-            <div class="style-group style-font">
+            <div class="style-group style-font" data-style="font">
               <span class="style-label">Font</span>
               <select id="fontFamily" aria-label="Font family">
                 <option value="sans">Sans</option>
