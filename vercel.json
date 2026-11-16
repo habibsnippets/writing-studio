@@ -5,5 +5,9 @@
     "api/proxy-pdf.js": {
       "maxDuration": 60
     }
-  }
+  },
+  "redirects": [
+    { "source": "/app", "destination": "/", "permanent": false },
+    { "source": "/app.html", "destination": "/", "permanent": false }
+  ]
 }
