@@ -1,0 +1,9 @@
+{
+  "outputDirectory": "public",
+  "cleanUrls": true,
+  "functions": {
+    "api/proxy-pdf.js": {
+      "maxDuration": 60
+    }
+  }
+}
