@@ -1232,18 +1232,25 @@ async function serveFile(res, filePath) {
 async function serveStatic(res, url) {
   let pathname = decodeURIComponent(url.pathname);
 
-  // 1. Root studio interface
-  if (pathname === "/" || pathname === "/index.html") {
-    return serveFile(res, path.join(PUBLIC, "index.html"));
+  // 1. The desktop studio interface. The hosted build serves the marketing
+  //    page at index.html and the online studio at /online, so the local app
+  //    shell lives in app.html and is mapped onto the root here.
+  if (pathname === "/" || pathname === "/app" || pathname === "/app.html") {
+    return serveFile(res, path.join(PUBLIC, "app.html"));
   }
 
-  // 2. Compatibility alias for /tools/studio/*
+  // 2. The online studio, same route as writingstudio.in/online
+  if (pathname === "/online" || pathname === "/online/") {
+    return serveFile(res, path.join(PUBLIC, "online", "index.html"));
+  }
+
+  // 3. Compatibility alias for /tools/studio/*
   if (pathname.startsWith("/tools/studio/")) {
     const sub = pathname.replace(/^\/tools\/studio\//, "");
     return serveFile(res, path.join(PUBLIC, sub));
   }
 
-  // 3. PDF.js assets from node_modules
+  // 4. PDF.js assets from node_modules
   if (pathname.startsWith("/node_modules/pdfjs-dist/")) {
     if (!pdfjsDistDir) return send(res, 404, { error: "pdfjs-dist not found" });
     const sub = pathname.replace(/^\/node_modules\/pdfjs-dist\//, "");
@@ -1252,7 +1259,7 @@ async function serveStatic(res, url) {
     return serveFile(res, target);
   }
 
-  // 3b. KaTeX stylesheet + fonts (AI answers and pasted equations)
+  // 4b. KaTeX stylesheet + fonts (AI answers and pasted equations)
   if (pathname.startsWith("/vendor/katex/")) {
     const sub = pathname.replace(/^\/vendor\/katex\//, "");
     const target = path.resolve(katexDistDir, sub);
@@ -1260,7 +1267,7 @@ async function serveStatic(res, url) {
     return serveFile(res, target);
   }
 
-  // 4. Images and other allowed media from a connected GitHub Pages repo.
+  // 5. Images and other allowed media from a connected GitHub Pages repo.
   if (pathname.startsWith("/site-assets/")) {
     const workspace = await readWorkspace();
     const target = resolveSiteAsset(workspace, pathname.slice("/site-assets/".length));
@@ -1268,7 +1275,7 @@ async function serveStatic(res, url) {
     return serveFile(res, target);
   }
 
-  // 4b. Private note media. These live beside the note, in its folder's
+  // 5b. Private note media. These live beside the note, in its folder's
   // assets/ directory (or the old data/notes/.assets tree), and are never
   // part of content/, dist/, or a connected Pages repo.
   if (pathname.startsWith("/note-assets/")) {
@@ -1277,7 +1284,7 @@ async function serveStatic(res, url) {
     return serveFile(res, target);
   }
 
-  // 5. Post assets / diagrams (/assets/writing/<slug>/<file>, including
+  // 6. Post assets / diagrams (/assets/writing/<slug>/<file>, including
   //    the article's own assets/ subfolder, or /content/assets/...)
   const mediaMatch = pathname.match(/^\/(?:assets\/writing|assets|content\/assets)\/([a-z0-9-]+)\/(.+)$/i);
   if (mediaMatch) {
@@ -1290,7 +1297,7 @@ async function serveStatic(res, url) {
     if (mediaFile) return serveFile(res, mediaFile);
   }
 
-  // 6. Published posts and archive (/writing/ or /writing/<slug>/ or /posts/<slug>/)
+  // 7. Published posts and archive (/writing/ or /writing/<slug>/ or /posts/<slug>/)
   if (pathname === "/writing" || pathname === "/writing/") {
     return serveFile(res, path.join(DIST, "index.html"));
   }
@@ -1317,7 +1324,7 @@ async function serveStatic(res, url) {
     }
   }
 
-  // 7. Public static files
+  // 8. Public static files
   const rel = pathname.replace(/^\/+/, "");
   const publicTarget = path.resolve(PUBLIC, rel);
   if (isInside(PUBLIC, publicTarget) && (await exists(publicTarget))) {
