@@ -320,6 +320,23 @@
 .stickers-controls select:focus,
 .stickers-controls input:focus { outline: none; border-color: var(--fg-dim); }
 
+.stickers-recent { display: flex; flex-direction: column; gap: 4px; }
+.stickers-recent[hidden] { display: none !important; }
+.stickers-recent-label {
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-faint);
+}
+.stickers-recent-list {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+.stickers-recent-list .sticker-item { padding: 1px; border-radius: 5px; background: var(--wash); }
+.stickers-recent-list .sticker-item.is-wide { grid-column: span 3; }
+
 .stickers-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

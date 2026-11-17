@@ -22,6 +22,7 @@ const ERASE_RADIUS = 10;
 const STORE_PREFIX = "writing-studio:canvas:";
 const TOOLS_COLLAPSE_KEY = "writing-studio:draw-tools:collapsed";
 const STYLE_PANEL_KEY = "writing-studio:draw-tools:panel";
+const STICKER_PREFS_KEY = "writing-studio:stickers";
 const IMAGE_DB_NAME = "writing-studio";
 const IMAGE_DB_STORE = "images";
 const IMAGE_DB_PREFIX = "idb:";
@@ -845,6 +846,8 @@ export function mountCanvas(opts = {}) {
     stickersEmpty: $("stickersEmpty"),
     stickerCategory: $("stickerCategory"),
     stickerSearch: $("stickerSearch"),
+    stickersRecent: $("stickersRecent"),
+    stickersRecentList: $("stickersRecentList"),
     pdfTrigger: $("drawPdf"),
     pdfInput: $("pdfInput"),
     pdfPanel: $("pdfPanel"),
@@ -1069,7 +1072,70 @@ export function mountCanvas(opts = {}) {
   /* --- stickers -------------------------------------------- */
 
   const STICKER_BY_ID = new Map(STICKERS.map((sticker) => [sticker.id, sticker]));
+  const STICKER_BY_LABEL = new Map(STICKERS.map((sticker) => [sticker.label, sticker]));
   let stickerCascade = 0;
+
+  /* Category and recently used stickers survive a reload; labels are stored
+     rather than element ids so the list keeps working as the library grows. */
+  function readStickerPrefs() {
+    const prefs = { category: "aws", recent: [] };
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STICKER_PREFS_KEY) || "null");
+      if (parsed && typeof parsed.category === "string") prefs.category = parsed.category;
+      if (parsed && Array.isArray(parsed.recent)) {
+        prefs.recent = parsed.recent.filter((label) => typeof label === "string").slice(0, 12);
+      }
+    } catch {}
+    return prefs;
+  }
+
+  function saveStickerPrefs() {
+    try {
+      localStorage.setItem(STICKER_PREFS_KEY, JSON.stringify(stickerPrefs));
+    } catch {}
+  }
+
+  const stickerPrefs = readStickerPrefs();
+
+  function rememberSticker(def) {
+    stickerPrefs.recent = [def.label, ...stickerPrefs.recent.filter((label) => label !== def.label)].slice(0, 12);
+    saveStickerPrefs();
+    renderRecents();
+  }
+
+  function makeStickerButton(def, extraClass = "") {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `sticker-item${def.wide ? " is-wide" : ""}${extraClass}`;
+    button.draggable = true;
+    button.dataset.sticker = def.id;
+    button.title = `${def.label} — click to place, or drag onto the canvas`;
+    button.setAttribute("aria-label", `Add ${def.label} sticker`);
+    const img = document.createElement("img");
+    img.src = stickerDataUrl(def);
+    img.alt = "";
+    img.width = def.w;
+    img.height = def.h;
+    img.draggable = false;
+    img.loading = "lazy";
+    button.appendChild(img);
+    button.addEventListener("click", () => addSticker(def));
+    button.addEventListener("dragstart", (event) => {
+      event.dataTransfer.setData(STICKER_DRAG_TYPE, def.id);
+      event.dataTransfer.setData("text/plain", def.label);
+      event.dataTransfer.effectAllowed = "copy";
+    });
+    return button;
+  }
+
+  function renderRecents() {
+    if (!el.stickersRecent || !el.stickersRecentList) return;
+    const items = stickerPrefs.recent.map((label) => STICKER_BY_LABEL.get(label)).filter(Boolean);
+    const frag = document.createDocumentFragment();
+    for (const def of items) frag.appendChild(makeStickerButton(def, " is-recent"));
+    el.stickersRecentList.replaceChildren(frag);
+    el.stickersRecent.hidden = items.length === 0;
+  }
 
   function addSticker(def, at = null) {
     if (!def) return;
@@ -1083,6 +1149,7 @@ export function mountCanvas(opts = {}) {
     }
     stickerCascade += 1;
     addImage(stickerDataUrl(def), def.w, def.h, spot, `${def.label} sticker added`);
+    rememberSticker(def);
   }
 
   function renderStickers() {
@@ -1097,30 +1164,7 @@ export function mountCanvas(opts = {}) {
     /* Fill the grid lazily per category, and cap wide searches. */
     const shown = matches.slice(0, 96);
     const frag = document.createDocumentFragment();
-    for (const def of shown) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = `sticker-item${def.wide ? " is-wide" : ""}`;
-      button.draggable = true;
-      button.dataset.sticker = def.id;
-      button.title = `${def.label} — click to place, or drag onto the canvas`;
-      button.setAttribute("aria-label", `Add ${def.label} sticker`);
-      const img = document.createElement("img");
-      img.src = stickerDataUrl(def);
-      img.alt = "";
-      img.width = def.w;
-      img.height = def.h;
-      img.draggable = false;
-      img.loading = "lazy";
-      button.appendChild(img);
-      button.addEventListener("click", () => addSticker(def));
-      button.addEventListener("dragstart", (event) => {
-        event.dataTransfer.setData(STICKER_DRAG_TYPE, def.id);
-        event.dataTransfer.setData("text/plain", def.label);
-        event.dataTransfer.effectAllowed = "copy";
-      });
-      frag.appendChild(button);
-    }
+    for (const def of shown) frag.appendChild(makeStickerButton(def));
     el.stickersGrid.replaceChildren(frag);
     if (el.stickersEmpty) el.stickersEmpty.hidden = shown.length > 0;
     if (el.stickersCount) {
@@ -1149,8 +1193,14 @@ export function mountCanvas(opts = {}) {
           category.id === "all" ? category.label : `${category.label} (${category.count})`;
         el.stickerCategory.appendChild(option);
       }
-      el.stickerCategory.value = "aws";
-      el.stickerCategory.addEventListener("change", renderStickers);
+      const known = stickerPrefs.category === "all" || STICKER_CATEGORIES.some((c) => c.id === stickerPrefs.category);
+      el.stickerCategory.value = known ? stickerPrefs.category : "aws";
+      stickerPrefs.category = el.stickerCategory.value;
+      el.stickerCategory.addEventListener("change", () => {
+        stickerPrefs.category = el.stickerCategory.value;
+        saveStickerPrefs();
+        renderStickers();
+      });
     }
     el.stickerSearch?.addEventListener("input", renderStickers);
     el.stickersBtn?.addEventListener("click", () => setStickersOpen(el.stickers.hidden));
@@ -1159,6 +1209,7 @@ export function mountCanvas(opts = {}) {
       if (event.key === "Escape") setStickersOpen(false);
     });
     renderStickers();
+    renderRecents();
   }
 
   /* --- pasted equations -------------------------------------- */

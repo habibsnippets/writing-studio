@@ -1,14 +1,18 @@
 /* ============================================================
    Sticker library for the online diagram canvas.
 
-   Every sticker is drawn here as a small vector illustration and
-   handed to the canvas as an SVG data URL, so it scales cleanly
-   and exports at full resolution without shipping binary assets.
+   Every sticker is composed here as a small vector card and handed to the
+   canvas as an SVG data URL, so it scales cleanly and exports at full
+   resolution without shipping binary assets.
 
-   These are original, hand-drawn glyphs, coloured wordmark badges
-   and caricature avatars — not the trademarked logos or photographs
-   of the companies and people they represent.
+   Company and project stickers show the official monochrome brand marks
+   vendored in logos.js, tinted with the brand colour. Service icons without
+   an official mark (individual AWS/GCP/Azure products, OS concepts) use the
+   hand-drawn glyphs below, and products missing from the icon catalogue fall
+   back to an initials badge.
    ============================================================ */
+
+import { LOGOS } from "./logos.js";
 
 const FONT = "system-ui, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif";
 
@@ -84,15 +88,35 @@ const glyphMarkup = (name) => GLYPHS[name] || GLYPHS.box;
 
 /* --- builders ---------------------------------------------- */
 
+/* Brand colours like Snapchat's yellow disappear on a white card, so very
+   light marks are darkened until they read. */
+function logoInk(hex) {
+  const clean = String(hex || "#333333").replace("#", "");
+  const full = clean.length === 3 ? clean.split("").map((c) => c + c).join("") : clean;
+  const n = parseInt(full.slice(0, 6), 16);
+  if (!Number.isFinite(n)) return "#333333";
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  if (lum < 0.78) return `#${full.slice(0, 6)}`;
+  const dim = (c) => Math.round(c * 0.55).toString(16).padStart(2, "0");
+  return `#${dim(r)}${dim(g)}${dim(b)}`;
+}
+
 function tile(label, glyph, color) {
   const size = label.length > 14 ? 7.8 : label.length > 11 ? 8.8 : label.length > 8 ? 9.8 : 10.4;
+  const logo = LOGOS[label];
+  const art = logo
+    ? `<g transform="translate(30 23) scale(1.5)" fill="${logoInk(logo.hex || color)}"><path d="${logo.path}"/></g>`
+    : `<g transform="translate(31 24) scale(1.42)" fill="none" stroke="${color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${glyphMarkup(glyph)}</g>`;
   return svg(
     96,
     112,
     [
       `<rect x="1" y="1" width="94" height="110" rx="12" fill="#fffdf7" stroke="#ddd5c4"/>`,
       `<rect x="17" y="10" width="62" height="62" rx="15" fill="${color}" fill-opacity="0.12"/>`,
-      `<g transform="translate(31 24) scale(1.42)" fill="none" stroke="${color}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">${glyphMarkup(glyph)}</g>`,
+      art,
       `<text x="48" y="${label.length > 14 ? 94 : 95}" text-anchor="middle" font-family="${FONT}" font-size="${size}" font-weight="700" fill="#33291b">${esc(label)}</text>`,
     ].join("")
   );
@@ -109,88 +133,25 @@ function initials(label) {
 }
 
 function wordmark(label, color, short) {
+  const logo = LOGOS[label];
   const mark = short || initials(label);
   const fs = Math.max(8, Math.min(16, 112 / (label.length * 0.57)));
+  const badge = logo
+    ? `<rect x="12" y="13" width="34" height="34" rx="11" fill="#ffffff" stroke="#e7dfd0"/><g transform="translate(17 18)" fill="${logoInk(logo.hex || color)}"><path d="${logo.path}"/></g>`
+    : `<rect x="12" y="13" width="34" height="34" rx="11" fill="${color}"/><text x="29" y="35" text-anchor="middle" font-family="${FONT}" font-size="${mark.length > 2 ? 10 : 13}" font-weight="800" fill="#ffffff">${esc(mark)}</text>`;
   return svg(
     176,
     60,
     [
       `<rect x="1" y="1" width="174" height="58" rx="14" fill="#fffdf7" stroke="#ddd5c4"/>`,
-      `<rect x="12" y="13" width="34" height="34" rx="11" fill="${color}"/>`,
-      `<text x="29" y="35" text-anchor="middle" font-family="${FONT}" font-size="${mark.length > 2 ? 10 : 13}" font-weight="800" fill="#ffffff">${esc(mark)}</text>`,
+      badge,
       `<text x="54" y="34" font-family="${FONT}" font-size="${fs}" font-weight="800" fill="#2c2418">${esc(label)}</text>`,
-    ].join("")
-  );
-}
-
-function faceTile(label, opts) {
-  const o = opts || {};
-  const skin = o.skin || "#e8b892";
-  const hair = o.hair || "#2b221a";
-  const shirt = o.shirt || "#363b42";
-  const bg = o.bg || "#f2ecdf";
-  const hairOpacity = o.grey ? 0.55 : 1;
-  const mark = o.mark || "#ffffff";
-
-  const back = o.long
-    ? `<path d="M23 76c-3-30 8-46 25-46s28 16 25 46c-2 14-4 26-6 34H29c-2-8-4-20-6-34Z" fill="${hair}" opacity="${hairOpacity}"/>`
-    : "";
-  const shoulders = `<path d="M10 140c0-21 17-33 38-33s38 12 38 33Z" fill="${shirt}"/>`;
-  const jacket = o.jacket
-    ? `<path d="M10 140c0-21 17-33 38-33l-7 33ZM86 140c0-21-17-33-38-33l7 33Z" fill="${o.jacket}"/>`
-    : "";
-  const head = `<ellipse cx="48" cy="58" rx="21" ry="24" fill="${skin}"/>`;
-  const ears = `<ellipse cx="26.5" cy="60" rx="3.4" ry="5" fill="${skin}"/><ellipse cx="69.5" cy="60" rx="3.4" ry="5" fill="${skin}"/>`;
-  const neck = `<path d="M41 78h14v11a7 7 0 0 1-14 0Z" fill="${skin}"/>`;
-  const hairTop = o.bald
-    ? `<path d="M28 49c3-9 10-14 20-14s17 5 20 14c-5-4-12-6-20-6s-15 2-20 6Z" fill="${hair}" opacity="${hairOpacity}"/>`
-    : `<path d="M26 53c0-13 10-21 22-21s22 8 22 21c0 3-1 5-2 6-3-8-9-12-16-13-9-2-18 3-23 12-2-1-3-2-3-5Z" fill="${hair}" opacity="${hairOpacity}"/>`;
-  const brows = `<path d="M36 50.5c2-1.4 5-1.4 7 0M53 50.5c2-1.4 5-1.4 7 0" fill="none" stroke="${hair}" stroke-width="1.5" stroke-linecap="round" opacity="0.85"/>`;
-  const eyes = `<circle cx="40" cy="57.5" r="1.9" fill="#28211a"/><circle cx="56" cy="57.5" r="1.9" fill="#28211a"/>`;
-  const nose = `<path d="M48 60v5l2.4 1.4" fill="none" stroke="#c4916a" stroke-width="1.3" stroke-linecap="round"/>`;
-  const mouth = o.serious
-    ? `<path d="M42 71h12" fill="none" stroke="#9c5f4d" stroke-width="1.8" stroke-linecap="round"/>`
-    : `<path d="M42 69c2 3.6 4 5.2 6 5.2s4-1.6 6-5.2" fill="none" stroke="#9c5f4d" stroke-width="1.8" stroke-linecap="round"/>`;
-  const glasses = o.glasses
-    ? `<g fill="none" stroke="#2b241c" stroke-width="1.5"><rect x="32" y="51.5" width="13.5" height="10.5" rx="3.6"/><rect x="50.5" y="51.5" width="13.5" height="10.5" rx="3.6"/><path d="M45.5 56.5h5"/></g>`
-    : "";
-  const beard = o.beard
-    ? `<path d="M30 62c1 15 8 23 18 23s17-8 18-23c-2 7-9 11-18 11s-16-4-18-11Z" fill="${hair}" opacity="${o.grey ? 0.5 : 0.9}"/>`
-    : "";
-  const tie = o.tie ? `<path d="M48 111l-5 8 5 13 5-13Z" fill="${o.tie}"/>` : "";
-  const collar = `<path d="M41 111l7 8 7-8" fill="none" stroke="${mark}" stroke-width="0" />`;
-  const strip = `<rect x="6" y="129" width="84" height="15" rx="7.5" fill="${bg}" fill-opacity="0.94"/>`;
-  const nameSize = label.length > 14 ? 7.4 : label.length > 11 ? 8 : 8.8;
-
-  return svg(
-    96,
-    148,
-    [
-      `<rect x="1" y="1" width="94" height="146" rx="12" fill="${bg}" stroke="#ded6c6"/>`,
-      shoulders,
-      jacket,
-      neck,
-      back,
-      ears,
-      head,
-      hairTop,
-      brows,
-      eyes,
-      nose,
-      mouth,
-      glasses,
-      beard,
-      tie,
-      collar,
-      strip,
-      `<text x="48" y="140" text-anchor="middle" font-family="${FONT}" font-size="${nameSize}" font-weight="800" fill="#2c2418">${esc(label)}</text>`,
     ].join("")
   );
 }
 
 const icon = (label, glyph, color) => ({ kind: "icon", label, glyph, color });
 const brand = (label, color, short) => ({ kind: "brand", label, color, short });
-const face = (label, opts) => ({ kind: "face", label, opts });
 
 /* --- catalogue --------------------------------------------- */
 
@@ -687,30 +648,6 @@ const CATEGORIES = [
       brand("Atlassian", "#0052cc"),
     ],
   },
-  {
-    id: "ceo",
-    label: "CEO Memes",
-    items: [
-      face("Jensen Huang", { skin: "#e7b48c", jacket: "#1c1c1e", shirt: "#111111", serious: true }),
-      face("Mark Zuckerberg", { skin: "#e3b795", shirt: "#b9c0c9", hair: "#4a3b2a", beard: true }),
-      face("Elon Musk", { skin: "#eec19c", shirt: "#181818", hair: "#4b3a2c", serious: true }),
-      face("Sam Altman", { skin: "#e5b28c", shirt: "#2c3138", hair: "#4a3626" }),
-      face("Satya Nadella", { skin: "#b98a63", shirt: "#2b3a4a", glasses: true, serious: true }),
-      face("Sundar Pichai", { skin: "#c69368", shirt: "#3a3f45", hair: "#2b221a" }),
-      face("Dario Amodei", { skin: "#e0b492", shirt: "#40464d", hair: "#3a3128", beard: true }),
-      face("Demis Hassabis", { skin: "#c99a72", shirt: "#2f3b47", hair: "#2b221a", beard: true }),
-      face("Andy Jassy", { skin: "#e2b591", shirt: "#2c3138", bald: true, grey: true, serious: true }),
-      face("Lisa Su", { skin: "#e8c2a0", shirt: "#39404a", jacket: "#23262b", long: true, hair: "#2b221a" }),
-      face("Tim Cook", { skin: "#e8bf9c", shirt: "#39414a", grey: true, glasses: true }),
-      face("Jeff Bezos", { skin: "#dda87e", shirt: "#2e3338", bald: true, serious: true }),
-      face("Yann LeCun", { skin: "#e4b692", shirt: "#3a3f45", long: true, grey: true, glasses: true, beard: true }),
-      face("Fei-Fei Li", { skin: "#e8c6a4", shirt: "#4a3f53", long: true, hair: "#2b221a" }),
-      face("Geoffrey Hinton", { skin: "#e6bb96", shirt: "#3a3f45", bald: true, grey: true, glasses: true, beard: true }),
-      face("Mira Murati", { skin: "#e6c0a0", shirt: "#424855", long: true, hair: "#3a2e25" }),
-      face("Aravind Srinivas", { skin: "#b98a63", shirt: "#2f3b47", hair: "#2b221a", glasses: true }),
-      face("Alexandr Wang", { skin: "#e8c8a8", shirt: "#333a42", hair: "#2b221a" }),
-    ],
-  },
 ];
 
 /* --- build -------------------------------------------------- */
@@ -727,12 +664,12 @@ for (const category of CATEGORIES) {
       category: category.id,
       categoryLabel: category.label,
       label: item.label,
+      color: item.color || "#333333",
       w: item.kind === "brand" ? 176 : 96,
-      h: item.kind === "face" ? 148 : item.kind === "brand" ? 60 : 112,
+      h: item.kind === "brand" ? 60 : 112,
       wide: item.kind === "brand",
     };
     if (item.kind === "brand") def.svg = wordmark(item.label, item.color, item.short);
-    else if (item.kind === "face") def.svg = faceTile(item.label, item.opts);
     else def.svg = tile(item.label, item.glyph, item.color);
     defs.push(def);
     count += 1;
