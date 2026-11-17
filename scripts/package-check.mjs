@@ -125,7 +125,7 @@ async function main() {
 
     check(
       "writing goes to the chosen folder",
-      await exists(path.join(dataDir, "content", "welcome-to-writing-studio.md"))
+      await exists(path.join(dataDir, "content", "welcome-to-writing-studio", "welcome-to-writing-studio.md"))
     );
     check(
       "nothing is written inside the installed package",
