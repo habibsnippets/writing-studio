@@ -11,6 +11,8 @@
    stays in the browser so you can come back and change it.
    ============================================================ */
 
+import { STICKERS, STICKER_CATEGORIES, stickerDataUrl } from "./stickers.js";
+
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 4;
 const GRID = 24;
@@ -23,6 +25,7 @@ const STYLE_PANEL_KEY = "writing-studio:draw-tools:panel";
 const IMAGE_DB_NAME = "writing-studio";
 const IMAGE_DB_STORE = "images";
 const IMAGE_DB_PREFIX = "idb:";
+const STICKER_DRAG_TYPE = "application/x-writing-studio-sticker";
 
 /* The online studio is ephemeral by design: scenes live in this module for
    the life of the tab and are never written to the visitor's disk. */
@@ -834,6 +837,14 @@ export function mountCanvas(opts = {}) {
     exportCancel: $("exportCancel"),
     imageTrigger: $("drawImage"),
     imageInput: $("imageInput"),
+    stickers: $("drawStickers"),
+    stickersBtn: $("drawStickersBtn"),
+    stickersClose: $("stickersClose"),
+    stickersGrid: $("stickersGrid"),
+    stickersCount: $("stickersCount"),
+    stickersEmpty: $("stickersEmpty"),
+    stickerCategory: $("stickerCategory"),
+    stickerSearch: $("stickerSearch"),
     pdfTrigger: $("drawPdf"),
     pdfInput: $("pdfInput"),
     pdfPanel: $("pdfPanel"),
@@ -1021,7 +1032,7 @@ export function mountCanvas(opts = {}) {
     });
   }
 
-  function addImage(src, naturalW, naturalH, at = null) {
+  function addImage(src, naturalW, naturalH, at = null, note = null) {
     if (state.editingId) commitText();
     const { w: vw, h: vh } = stageSize();
     const maxW = Math.max(160, Math.min(720, vw - 80));
@@ -1052,7 +1063,102 @@ export function mountCanvas(opts = {}) {
     updateUI();
     render();
     scheduleSave();
-    notify(`Image added · ${naturalW} × ${naturalH}`);
+    notify(note || `Image added · ${naturalW} × ${naturalH}`);
+  }
+
+  /* --- stickers -------------------------------------------- */
+
+  const STICKER_BY_ID = new Map(STICKERS.map((sticker) => [sticker.id, sticker]));
+  let stickerCascade = 0;
+
+  function addSticker(def, at = null) {
+    if (!def) return;
+    /* Clicked stickers cascade from the middle of the view so a row of them
+       does not land on one pixel; dropped ones land under the cursor. */
+    let spot = at;
+    if (!spot) {
+      const { w, h } = stageSize();
+      const shift = (stickerCascade % 6) * 14;
+      spot = { x: wx(w / 2) + shift, y: wy(h / 2) + shift };
+    }
+    stickerCascade += 1;
+    addImage(stickerDataUrl(def), def.w, def.h, spot, `${def.label} sticker added`);
+  }
+
+  function renderStickers() {
+    if (!el.stickersGrid) return;
+    const query = (el.stickerSearch?.value || "").trim().toLowerCase();
+    const category = query ? "all" : el.stickerCategory?.value || "aws";
+    const matches = STICKERS.filter((sticker) => {
+      if (category !== "all" && sticker.category !== category) return false;
+      if (!query) return true;
+      return `${sticker.label} ${sticker.categoryLabel}`.toLowerCase().includes(query);
+    });
+    /* Fill the grid lazily per category, and cap wide searches. */
+    const shown = matches.slice(0, 96);
+    const frag = document.createDocumentFragment();
+    for (const def of shown) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = `sticker-item${def.wide ? " is-wide" : ""}`;
+      button.draggable = true;
+      button.dataset.sticker = def.id;
+      button.title = `${def.label} — click to place, or drag onto the canvas`;
+      button.setAttribute("aria-label", `Add ${def.label} sticker`);
+      const img = document.createElement("img");
+      img.src = stickerDataUrl(def);
+      img.alt = "";
+      img.width = def.w;
+      img.height = def.h;
+      img.draggable = false;
+      img.loading = "lazy";
+      button.appendChild(img);
+      button.addEventListener("click", () => addSticker(def));
+      button.addEventListener("dragstart", (event) => {
+        event.dataTransfer.setData(STICKER_DRAG_TYPE, def.id);
+        event.dataTransfer.setData("text/plain", def.label);
+        event.dataTransfer.effectAllowed = "copy";
+      });
+      frag.appendChild(button);
+    }
+    el.stickersGrid.replaceChildren(frag);
+    if (el.stickersEmpty) el.stickersEmpty.hidden = shown.length > 0;
+    if (el.stickersCount) {
+      el.stickersCount.textContent =
+        shown.length === matches.length ? `${matches.length}` : `${shown.length}/${matches.length}`;
+    }
+  }
+
+  function setStickersOpen(open) {
+    if (!el.stickers) return;
+    el.stickers.hidden = !open;
+    el.stickersBtn?.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) {
+      renderStickers();
+      el.stickerSearch?.focus({ preventScroll: true });
+    }
+  }
+
+  function initStickers() {
+    if (!el.stickers) return;
+    if (el.stickerCategory) {
+      for (const category of [{ id: "all", label: "All stickers" }, ...STICKER_CATEGORIES]) {
+        const option = document.createElement("option");
+        option.value = category.id;
+        option.textContent =
+          category.id === "all" ? category.label : `${category.label} (${category.count})`;
+        el.stickerCategory.appendChild(option);
+      }
+      el.stickerCategory.value = "aws";
+      el.stickerCategory.addEventListener("change", renderStickers);
+    }
+    el.stickerSearch?.addEventListener("input", renderStickers);
+    el.stickersBtn?.addEventListener("click", () => setStickersOpen(el.stickers.hidden));
+    el.stickersClose?.addEventListener("click", () => setStickersOpen(false));
+    el.stickers.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") setStickersOpen(false);
+    });
+    renderStickers();
   }
 
   /* --- pasted equations -------------------------------------- */
@@ -3369,9 +3475,11 @@ export function mountCanvas(opts = {}) {
 
     item.text = value;
     refreshTextSize(item);
-    /* A freshly typed label should look like ink on the canvas, not a
-       selected object with a bounding box around it. */
-    if (wasNew) state.selected.delete(item.id);
+    /* Keep a freshly typed label selected. Clicking the style panel blurs
+       the editor and commits the text before the click reaches the panel,
+       so without the selection the panel would close and its buttons would
+       restyle nothing. Any click on the canvas clears it straight after. */
+    if (wasNew) state.selected.add(item.id);
     commitHistory();
     syncStyleUI();
     updateUI();
@@ -4907,7 +5015,8 @@ export function mountCanvas(opts = {}) {
 
   function onDragOver(event) {
     if (!state.isOpen) return;
-    if (!Array.from(event.dataTransfer?.types || []).includes("Files") && !Array.from(event.dataTransfer?.types || []).includes("text/plain")) return;
+    const types = Array.from(event.dataTransfer?.types || []);
+    if (!types.includes("Files") && !types.includes("text/plain") && !types.includes(STICKER_DRAG_TYPE)) return;
     /* Without this the browser navigates away to the dropped file. */
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
@@ -4921,6 +5030,14 @@ export function mountCanvas(opts = {}) {
   function onDrop(event) {
     if (!state.isOpen) return;
     stage.classList.remove("is-drop-target");
+
+    const sticker = STICKER_BY_ID.get(event.dataTransfer?.getData(STICKER_DRAG_TYPE) || "");
+    if (sticker) {
+      event.preventDefault();
+      addSticker(sticker, pointerPos(event));
+      return;
+    }
+
     const files = Array.from(event.dataTransfer?.files || []);
 
     const uriList = (event.dataTransfer?.getData("text/uri-list") || "").trim();
@@ -5444,6 +5561,7 @@ export function mountCanvas(opts = {}) {
     updateCursor();
   }
 
+  initStickers();
   initStyleUI();
   initEvents();
   setSlug(opts.getSlug?.() || null);

@@ -3391,9 +3391,11 @@ export function mountCanvas(opts = {}) {
 
     item.text = value;
     refreshTextSize(item);
-    /* A freshly typed label should look like ink on the canvas, not a
-       selected object with a bounding box around it. */
-    if (wasNew) state.selected.delete(item.id);
+    /* Keep a freshly typed label selected. Clicking the style panel blurs
+       the editor and commits the text before the click reaches the panel,
+       so without the selection the panel would close and its buttons would
+       restyle nothing. Any click on the canvas clears it straight after. */
+    if (wasNew) state.selected.add(item.id);
     commitHistory();
     syncStyleUI();
     updateUI();
