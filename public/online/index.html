@@ -17,9 +17,12 @@
 <link rel="stylesheet" href="/online/canvas.css">
 <link rel="stylesheet" href="/online/online.css">
 <script>
-  /* Prefer the system theme before first paint; the toggle only changes this tab. */
-  document.documentElement.dataset.theme =
-    window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  /* Light by default; the toggle remembers a dark choice for this browser. */
+  try {
+    document.documentElement.dataset.theme = localStorage.getItem("theme") || "light";
+  } catch (e) {
+    document.documentElement.dataset.theme = "light";
+  }
 </script>
 </head>
 <body>

@@ -25,13 +25,13 @@ const IMAGE_DB_STORE = "images";
 const IMAGE_DB_PREFIX = "idb:";
 const PDF_JS_ROOT = "/node_modules/pdfjs-dist/";
 const PDF_MAX_PAGES = 20;
-/* PDF pages are shown at up to 660 CSS px wide. Render them at 4x that
-   width so the page stays crisp on Retina screens, at 200% canvas zoom,
-   and in 2x exports. The edge cap keeps unusual poster-sized pages from
-   allocating enormous canvases. */
+/* PDF pages are shown at up to 660 CSS px wide. Render them at 2x that
+   width so the page stays crisp on Retina screens and in 2x exports without
+   rasterising and PNG-encoding tens of megapixels per page, which used to
+   freeze the tab when a document had more than a few pages. */
 const PDF_DISPLAY_WIDTH = 660;
-const PDF_RENDER_WIDTH = PDF_DISPLAY_WIDTH * 4;
-const PDF_RENDER_MAX_EDGE = 4600;
+const PDF_RENDER_WIDTH = PDF_DISPLAY_WIDTH * 2;
+const PDF_RENDER_MAX_EDGE = 2600;
 const HIGHLIGHT_COLOR = "#ffe066";
 const BINDABLE_TYPES = ["rect", "diamond", "ellipse", "image"];
 /* Connection points are the four corners and the four edge midpoints,
@@ -1239,7 +1239,7 @@ export function mountCanvas(opts = {}) {
         })
         .catch((err) => {
           pdfjsPromise = null;
-          throw new Error(`PDF support is not installed. Run npm install in the repo. (${err.message})`);
+          throw new Error(`PDF support could not be loaded — check your connection and try again. (${err.message})`);
         });
     }
     return pdfjsPromise;
@@ -1299,6 +1299,9 @@ export function mountCanvas(opts = {}) {
     if (state.editingId) commitText();
     if (state.exportMode) cancelExport();
     closePdfPanel({ focus: false });
+    /* Warm up pdf.js while the visitor types a link or picks a file, so the
+       first import does not stall on a cold 1.7 MB download. */
+    loadPdfjs().catch(() => {});
 
     el.pdfPanel.hidden = false;
     el.pdfUrlRow.hidden = false;
@@ -1354,6 +1357,13 @@ export function mountCanvas(opts = {}) {
     const controller = new AbortController();
     pdf.fetchController = controller;
     pdf.at = at;
+    /* The proxy gives up on slow hosts; stop the spinner here too so a
+       stalled download never leaves the panel saying "Fetching…". */
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 45000);
 
     try {
       const res = await fetch(`/api/proxy-pdf?url=${encodeURIComponent(url)}`, {
@@ -1373,13 +1383,22 @@ export function mountCanvas(opts = {}) {
       }
 
       const blob = await res.blob();
+      clearTimeout(timeout);
       if (controller.signal.aborted) return;
       pdf.fetchController = null;
 
       const file = new File([blob], displayName, { type: "application/pdf" });
       await openPdfDoc(file, at);
     } catch (err) {
-      if (err.name === "AbortError") return;
+      clearTimeout(timeout);
+      if (err.name === "AbortError") {
+        if (!timedOut) return;
+        pdf.fetchController = null;
+        pdf.file = null;
+        el.pdfMeta.textContent = "failed";
+        setPdfNote("That link took too long to download. Try the PDF's direct link, or pick the file from your computer.", "error");
+        return;
+      }
       pdf.fetchController = null;
       pdf.file = null;
       el.pdfMeta.textContent = "failed";

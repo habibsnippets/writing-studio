@@ -2297,7 +2297,7 @@ function applyTheme(name, persist = true) {
 function initTheme() {
   let saved = "light";
   try {
-    saved = localStorage.getItem("theme") || (window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+    saved = localStorage.getItem("theme") || "light";
   } catch (e) {}
   applyTheme(saved, false);
 

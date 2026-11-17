@@ -551,6 +551,7 @@ downloadBtn.addEventListener("click", () => {
 themeBtn.addEventListener("click", () => {
   const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
   document.documentElement.dataset.theme = next;
+  try { localStorage.setItem("theme", next); } catch (e) {}
   window.dispatchEvent(new Event("themechange"));
 });
 
@@ -578,8 +579,11 @@ window.addEventListener("resize", () => {
 
 /* --- boot ---------------------------------------------------- */
 
-document.documentElement.dataset.theme =
-  window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+{
+  let saved = "light";
+  try { saved = localStorage.getItem("theme") || "light"; } catch (e) {}
+  document.documentElement.dataset.theme = saved;
+}
 
 /* A phone opens straight into the editor, not a full-screen note list. */
 setRail(window.innerWidth > 820);
