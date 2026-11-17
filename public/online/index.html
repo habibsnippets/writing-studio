@@ -15,6 +15,7 @@
 <link href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&display=swap" rel="stylesheet">
 <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/online/canvas.css">
+<link rel="stylesheet" href="/stickers.css">
 <link rel="stylesheet" href="/online/online.css">
 <script>
   /* Light by default; the toggle remembers a dark choice for this browser. */
@@ -319,6 +320,7 @@
             </div>
           </div>
 
+          <div class="draw-stage" id="drawStage">
           <div class="draw-stickers" id="drawStickers" aria-label="Sticker library" hidden>
             <div class="stickers-head">
               <span class="stickers-title">Stickers</span>
@@ -346,10 +348,9 @@
             </div>
             <div class="stickers-grid" id="stickersGrid"></div>
             <p class="stickers-empty" id="stickersEmpty" hidden>No stickers match that search.</p>
-            <p class="stickers-hint">Click to place, or drag onto the canvas. Nothing in the library fits? Upload an image and it becomes a sticker.</p>
+            <p class="stickers-hint">Click to place, or drag onto the canvas. A card marked 2 opens the logo-only and logo-with-name versions. Nothing fits? Upload an image and it becomes a sticker.</p>
           </div>
 
-          <div class="draw-stage" id="drawStage">
             <canvas id="drawCanvas" tabindex="0" aria-label="Diagram drawing canvas"></canvas>
 
             <div class="draw-empty" id="drawEmpty">

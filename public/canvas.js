@@ -11,6 +11,8 @@
    stays in the browser so you can come back and change it.
    ============================================================ */
 
+import { STICKERS, STICKER_CATEGORIES, stickerDataUrl } from "./stickers.js";
+
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 4;
 const GRID = 24;
@@ -20,9 +22,11 @@ const ERASE_RADIUS = 10;
 const STORE_PREFIX = "writing-studio:canvas:";
 const TOOLS_COLLAPSE_KEY = "writing-studio:draw-tools:collapsed";
 const STYLE_PANEL_KEY = "writing-studio:draw-tools:panel";
+const STICKER_PREFS_KEY = "writing-studio:stickers";
 const IMAGE_DB_NAME = "writing-studio";
 const IMAGE_DB_STORE = "images";
 const IMAGE_DB_PREFIX = "idb:";
+const STICKER_DRAG_TYPE = "application/x-writing-studio-sticker";
 const PDF_JS_ROOT = "/node_modules/pdfjs-dist/";
 const PDF_MAX_PAGES = 20;
 /* PDF pages are shown at up to 660 CSS px wide. Render them at 2x that
@@ -825,6 +829,20 @@ export function mountCanvas(opts = {}) {
     exportCancel: $("exportCancel"),
     imageTrigger: $("drawImage"),
     imageInput: $("imageInput"),
+    stickers: $("drawStickers"),
+    stickersBtn: $("drawStickersBtn"),
+    stickersClose: $("stickersClose"),
+    stickersGrid: $("stickersGrid"),
+    stickersCount: $("stickersCount"),
+    stickersEmpty: $("stickersEmpty"),
+    stickerCategory: $("stickerCategory"),
+    stickerSearch: $("stickerSearch"),
+    stickersRecent: $("stickersRecent"),
+    stickersRecentList: $("stickersRecentList"),
+    stickersUpload: $("stickersUpload"),
+    stickersFile: $("stickersFile"),
+    stickersMine: $("stickersMine"),
+    stickersMineList: $("stickersMineList"),
     pdfTrigger: $("drawPdf"),
     pdfInput: $("pdfInput"),
     pdfPanel: $("pdfPanel"),
@@ -1043,7 +1061,7 @@ export function mountCanvas(opts = {}) {
     });
   }
 
-  function addImage(src, naturalW, naturalH, at = null) {
+  function addImage(src, naturalW, naturalH, at = null, note = null) {
     if (state.editingId) commitText();
     const { w: vw, h: vh } = stageSize();
     const maxW = Math.max(160, Math.min(720, vw - 80));
@@ -1074,7 +1092,383 @@ export function mountCanvas(opts = {}) {
     updateUI();
     render();
     scheduleSave();
-    notify(`Image added · ${naturalW} × ${naturalH}`);
+    notify(note || `Image added · ${naturalW} × ${naturalH}`);
+  }
+
+  /* --- stickers -------------------------------------------- */
+
+  const STICKER_BY_ID = new Map(STICKERS.map((sticker) => [sticker.id, sticker]));
+  const STICKER_BY_LABEL = new Map(STICKERS.map((sticker) => [sticker.label, sticker]));
+  let stickerCascade = 0;
+
+  /* Uploaded stickers live for the life of the tab. */
+  const customStickers = [];
+  let customStickerSeq = 0;
+
+  function loadStickerSource(url) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("That image could not be read"));
+      img.src = url;
+    });
+  }
+
+  /* Fits any uploaded picture onto a square card with the same paper-white
+     frame as the built-in stickers, so it sits beside them in a diagram. */
+  async function imageToSticker(file) {
+    if (!file || !file.type.startsWith("image/")) throw new Error("Choose an image file");
+    if (file.size > 12 * 1024 * 1024) throw new Error("That image is over 12 MB");
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await loadStickerSource(url);
+      if (!img.naturalWidth || !img.naturalHeight) throw new Error("That image has no visible pixels");
+      const SIDE = 512;
+      const PAD = 38;
+      const out = document.createElement("canvas");
+      out.width = SIDE;
+      out.height = SIDE;
+      const c2d = out.getContext("2d");
+      if (!c2d) throw new Error("This browser cannot build stickers");
+      c2d.beginPath();
+      if (typeof c2d.roundRect === "function") {
+        c2d.roundRect(1.5, 1.5, SIDE - 3, SIDE - 3, 46);
+      } else {
+        const r = 46;
+        const x = 1.5;
+        const y = 1.5;
+        const w = SIDE - 3;
+        const h = SIDE - 3;
+        c2d.moveTo(x + r, y);
+        c2d.arcTo(x + w, y, x + w, y + h, r);
+        c2d.arcTo(x + w, y + h, x, y + h, r);
+        c2d.arcTo(x, y + h, x, y, r);
+        c2d.arcTo(x, y, x + w, y, r);
+        c2d.closePath();
+      }
+      c2d.fillStyle = "#fffdf7";
+      c2d.fill();
+      c2d.lineWidth = 2.5;
+      c2d.strokeStyle = "#ddd5c4";
+      c2d.stroke();
+      const inner = SIDE - PAD * 2;
+      const scale = Math.min(inner / img.naturalWidth, inner / img.naturalHeight);
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+      c2d.imageSmoothingQuality = "high";
+      c2d.drawImage(img, Math.round((SIDE - w) / 2), Math.round((SIDE - h) / 2), w, h);
+      return out.toDataURL("image/png");
+    } catch (error) {
+      if (error && error.name === "SecurityError") throw new Error("That image cannot be converted");
+      throw error;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  async function addCustomSticker(file) {
+    try {
+      const src = await imageToSticker(file);
+      const label =
+        (file.name || "Uploaded sticker")
+          .replace(/\.[^.]+$/, "")
+          .replace(/[_-]+/g, " ")
+          .trim()
+          .slice(0, 28) || "Uploaded sticker";
+      const def = { id: `custom-${customStickerSeq++}`, label, w: 180, h: 180, src };
+      customStickers.unshift(def);
+      renderMine();
+      notify(`Sticker created: ${label}`);
+    } catch (error) {
+      notify(error && error.message ? error.message : "Could not make a sticker from that image");
+    }
+  }
+
+  function renderMine() {
+    if (!el.stickersMine || !el.stickersMineList) return;
+    const frag = document.createDocumentFragment();
+    for (const def of customStickers) {
+      const chip = document.createElement("div");
+      chip.className = "sticker-chip";
+      chip.appendChild(makeStickerButton(def, " is-custom"));
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "sticker-remove";
+      remove.title = `Remove ${def.label}`;
+      remove.setAttribute("aria-label", `Remove ${def.label} sticker`);
+      remove.textContent = "×";
+      remove.addEventListener("click", () => {
+        const index = customStickers.indexOf(def);
+        if (index >= 0) customStickers.splice(index, 1);
+        renderMine();
+        notify(`${def.label} sticker removed`);
+      });
+      chip.appendChild(remove);
+      frag.appendChild(chip);
+    }
+    el.stickersMineList.replaceChildren(frag);
+    el.stickersMine.hidden = customStickers.length === 0;
+  }
+
+  /* Category and recently used stickers survive a reload. Recents store the
+     sticker's stable id; older entries saved as labels still resolve. */
+  function readStickerPrefs() {
+    const prefs = { category: "aws", recent: [] };
+    try {
+      const parsed = JSON.parse(localStorage.getItem(STICKER_PREFS_KEY) || "null");
+      if (parsed && typeof parsed.category === "string") prefs.category = parsed.category;
+      if (parsed && Array.isArray(parsed.recent)) {
+        prefs.recent = parsed.recent.filter((ref) => typeof ref === "string").slice(0, 12);
+      }
+    } catch {}
+    return prefs;
+  }
+
+  function saveStickerPrefs() {
+    try {
+      localStorage.setItem(STICKER_PREFS_KEY, JSON.stringify(stickerPrefs));
+    } catch {}
+  }
+
+  const stickerPrefs = readStickerPrefs();
+
+  function rememberSticker(def) {
+    /* Uploaded stickers already have their own row, and their ids are not
+       resolvable after a reload, so only library stickers are remembered. */
+    if (!STICKER_BY_ID.has(def.id)) return;
+    stickerPrefs.recent = [def.id, ...stickerPrefs.recent.filter((ref) => ref !== def.id)].slice(0, 12);
+    saveStickerPrefs();
+    renderRecents();
+  }
+
+  function makeStickerButton(def, extraClass = "", onPick = null) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `sticker-item${def.wide ? " is-wide" : ""}${extraClass}`;
+    button.draggable = true;
+    button.dataset.sticker = def.id;
+    const suffix = def.categoryLabel ? ` (${def.categoryLabel})` : "";
+    button.title = `${def.label}${suffix} — click to place, or drag onto the canvas`;
+    button.setAttribute("aria-label", `Add ${def.label} sticker${suffix}`);
+    const img = document.createElement("img");
+    img.src = def.src || stickerDataUrl(def);
+    img.alt = "";
+    img.width = def.w;
+    img.height = def.h;
+    img.draggable = false;
+    img.loading = "lazy";
+    button.appendChild(img);
+    button.addEventListener("click", () => (onPick ? onPick(def) : addSticker(def)));
+    button.addEventListener("dragstart", (event) => {
+      event.dataTransfer.setData(STICKER_DRAG_TYPE, def.id);
+      event.dataTransfer.setData("text/plain", def.label);
+      event.dataTransfer.effectAllowed = "copy";
+    });
+    return button;
+  }
+
+  /* Brands with a real mark ship two stickers: logo + name, and the mark
+     alone. The grid shows one card per brand and the card opens a small
+     picker, so the catalogue is not doubled. */
+  function stickerGroupKey(def) {
+    const base = def.variant === "logo" ? def.label.replace(/ logo$/, "") : def.label;
+    return `${def.category}:${base}`;
+  }
+
+  function groupStickers(defs) {
+    const groups = new Map();
+    for (const def of defs) {
+      const key = stickerGroupKey(def);
+      const group = groups.get(key);
+      if (group) group.push(def);
+      else groups.set(key, [def]);
+    }
+    return [...groups.values()];
+  }
+
+  let stickerPicker = null;
+
+  function closeStickerPicker() {
+    if (!stickerPicker) return;
+    stickerPicker.remove();
+    stickerPicker = null;
+    document.removeEventListener("pointerdown", onPickerOutside, true);
+    document.removeEventListener("keydown", onPickerKey, true);
+  }
+
+  function onPickerOutside(event) {
+    if (stickerPicker && !stickerPicker.contains(event.target)) closeStickerPicker();
+  }
+
+  function onPickerKey(event) {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    closeStickerPicker();
+  }
+
+  function openStickerPicker(group, anchor) {
+    closeStickerPicker();
+    const primary = group.find((def) => def.variant !== "logo") || group[0];
+    const box = document.createElement("div");
+    box.className = "sticker-picker";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", `Choose ${primary.label} sticker`);
+    for (const def of group) {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = `sticker-picker-option${def.wide ? " is-wide" : ""}`;
+      const img = document.createElement("img");
+      img.src = def.src || stickerDataUrl(def);
+      img.alt = "";
+      img.width = def.w;
+      img.height = def.h;
+      img.draggable = false;
+      const caption = document.createElement("span");
+      caption.textContent = def.variant === "logo" ? "Logo only" : "Logo + name";
+      option.append(img, caption);
+      option.addEventListener("click", () => {
+        closeStickerPicker();
+        addSticker(def);
+      });
+      box.appendChild(option);
+    }
+    document.body.appendChild(box);
+    /* Open over the canvas, flipping sides when there is no room. */
+    const rect = anchor.getBoundingClientRect();
+    const margin = 8;
+    let left = rect.left - box.offsetWidth - margin;
+    if (left < margin) {
+      left = Math.min(rect.right + margin, window.innerWidth - box.offsetWidth - margin);
+    }
+    let top = rect.top;
+    if (top + box.offsetHeight > window.innerHeight - margin) {
+      top = Math.max(margin, window.innerHeight - box.offsetHeight - margin);
+    }
+    box.style.left = `${Math.max(margin, left)}px`;
+    box.style.top = `${top}px`;
+    stickerPicker = box;
+    document.addEventListener("pointerdown", onPickerOutside, true);
+    document.addEventListener("keydown", onPickerKey, true);
+    box.querySelector("button")?.focus({ preventScroll: true });
+  }
+
+  function makeStickerGroupButton(group) {
+    const primary = group.find((def) => def.variant !== "logo") || group[0];
+    const button = makeStickerButton(primary, " has-pair", () => openStickerPicker(group, button));
+    const suffix = primary.categoryLabel ? ` (${primary.categoryLabel})` : "";
+    button.title = `${primary.label}${suffix} — click to choose the logo or the logo with its name`;
+    button.setAttribute("aria-label", `Add ${primary.label} sticker${suffix} — choose logo or logo with name`);
+    button.setAttribute("aria-haspopup", "dialog");
+    return button;
+  }
+
+  function renderRecents() {
+    if (!el.stickersRecent || !el.stickersRecentList) return;
+    const items = stickerPrefs.recent
+      .map((ref) => STICKER_BY_ID.get(ref) || STICKER_BY_LABEL.get(ref))
+      .filter(Boolean);
+    const frag = document.createDocumentFragment();
+    for (const def of items) frag.appendChild(makeStickerButton(def, " is-recent"));
+    el.stickersRecentList.replaceChildren(frag);
+    el.stickersRecent.hidden = items.length === 0;
+  }
+
+  function addSticker(def, at = null) {
+    if (!def) return;
+    /* Clicked stickers cascade from the middle of the view so a row of them
+       does not land on one pixel; dropped ones land under the cursor. */
+    let spot = at;
+    if (!spot) {
+      const { w, h } = stageSize();
+      const shift = (stickerCascade % 6) * 14;
+      spot = { x: wx(w / 2) + shift, y: wy(h / 2) + shift };
+    }
+    stickerCascade += 1;
+    addImage(def.src || stickerDataUrl(def), def.w, def.h, spot, `${def.label} sticker added`);
+    rememberSticker(def);
+  }
+
+  function renderStickers() {
+    if (!el.stickersGrid) return;
+    closeStickerPicker();
+    const query = (el.stickerSearch?.value || "").trim().toLowerCase();
+    const category = query ? "all" : el.stickerCategory?.value || "aws";
+    const matches = STICKERS.filter((sticker) => {
+      if (category === "logos") return sticker.variant === "logo";
+      if (category !== "all" && sticker.category !== category) return false;
+      if (!query) return true;
+      return `${sticker.label} ${sticker.categoryLabel}`.toLowerCase().includes(query);
+    });
+    /* Fill the grid lazily per category, and cap wide searches. */
+    const groups = groupStickers(matches).slice(0, 200);
+    const frag = document.createDocumentFragment();
+    for (const group of groups) {
+      frag.appendChild(group.length > 1 ? makeStickerGroupButton(group) : makeStickerButton(group[0]));
+    }
+    el.stickersGrid.replaceChildren(frag);
+    if (el.stickersEmpty) el.stickersEmpty.hidden = groups.length > 0;
+    if (el.stickersCount) {
+      el.stickersCount.textContent = `${groups.length}`;
+    }
+  }
+
+  function setStickersOpen(open) {
+    if (!el.stickers) return;
+    el.stickers.hidden = !open;
+    el.stickersBtn?.setAttribute("aria-expanded", open ? "true" : "false");
+    if (!open) closeStickerPicker();
+    if (open) {
+      renderStickers();
+      el.stickerSearch?.focus({ preventScroll: true });
+    }
+  }
+
+  function initStickers() {
+    if (!el.stickers) return;
+    if (el.stickerCategory) {
+      const logoCount = STICKERS.filter((sticker) => sticker.variant === "logo").length;
+      /* Counts describe cards: a brand's two versions share one card. */
+      const cardCount = (id) =>
+        STICKERS.filter(
+          (sticker) => (id === "all" || sticker.category === id) && sticker.variant !== "logo",
+        ).length;
+      const choices = [
+        { id: "all", label: "All stickers", count: cardCount("all") },
+        { id: "logos", label: "Logos only", count: logoCount },
+        ...STICKER_CATEGORIES.map((category) => ({ ...category, count: cardCount(category.id) })),
+      ];
+      for (const category of choices) {
+        const option = document.createElement("option");
+        option.value = category.id;
+        option.textContent = `${category.label} (${category.count})`;
+        el.stickerCategory.appendChild(option);
+      }
+      const known =
+        stickerPrefs.category === "all" ||
+        choices.some((category) => category.id === stickerPrefs.category);
+      el.stickerCategory.value = known ? stickerPrefs.category : "aws";
+      stickerPrefs.category = el.stickerCategory.value;
+      el.stickerCategory.addEventListener("change", () => {
+        stickerPrefs.category = el.stickerCategory.value;
+        saveStickerPrefs();
+        renderStickers();
+      });
+    }
+    el.stickerSearch?.addEventListener("input", renderStickers);
+    el.stickersUpload?.addEventListener("click", () => el.stickersFile?.click());
+    el.stickersFile?.addEventListener("change", () => {
+      const file = el.stickersFile.files && el.stickersFile.files[0];
+      el.stickersFile.value = "";
+      if (file) addCustomSticker(file);
+    });
+    el.stickersBtn?.addEventListener("click", () => setStickersOpen(el.stickers.hidden));
+    el.stickersClose?.addEventListener("click", () => setStickersOpen(false));
+    el.stickers.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") setStickersOpen(false);
+    });
+    renderStickers();
+    renderRecents();
+    renderMine();
   }
 
   /* --- pasted equations -------------------------------------- */
@@ -4931,7 +5325,8 @@ export function mountCanvas(opts = {}) {
 
   function onDragOver(event) {
     if (!state.isOpen) return;
-    if (!Array.from(event.dataTransfer?.types || []).includes("Files") && !Array.from(event.dataTransfer?.types || []).includes("text/plain")) return;
+    const types = Array.from(event.dataTransfer?.types || []);
+    if (!types.includes("Files") && !types.includes("text/plain") && !types.includes(STICKER_DRAG_TYPE)) return;
     /* Without this the browser navigates away to the dropped file. */
     event.preventDefault();
     event.dataTransfer.dropEffect = "copy";
@@ -4945,6 +5340,15 @@ export function mountCanvas(opts = {}) {
   function onDrop(event) {
     if (!state.isOpen) return;
     stage.classList.remove("is-drop-target");
+
+    const stickerId = event.dataTransfer?.getData(STICKER_DRAG_TYPE) || "";
+    const sticker = STICKER_BY_ID.get(stickerId) || customStickers.find((item) => item.id === stickerId);
+    if (sticker) {
+      event.preventDefault();
+      addSticker(sticker, pointerPos(event));
+      return;
+    }
+
     const files = Array.from(event.dataTransfer?.files || []);
 
     const uriList = (event.dataTransfer?.getData("text/uri-list") || "").trim();
@@ -5468,6 +5872,7 @@ export function mountCanvas(opts = {}) {
     updateCursor();
   }
 
+  initStickers();
   initStyleUI();
   initEvents();
   setSlug(opts.getSlug?.() || null);

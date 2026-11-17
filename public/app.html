@@ -26,6 +26,7 @@
 <link rel="stylesheet" href="/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/studio.css">
 <link rel="stylesheet" href="/canvas.css">
+<link rel="stylesheet" href="/stickers.css">
 </head>
 <body>
 
@@ -280,6 +281,11 @@
               </button>
             </div>
 
+            <button class="draw-icon draw-stickers-btn" id="drawStickersBtn" type="button" aria-expanded="false" aria-controls="drawStickers" title="Stickers — system design icons and company logos">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h10v10H4z"/><path d="m14 8 6 3.5V18H9.5L14 14V8Z"/><circle cx="8" cy="8.5" r="1.2"/></svg>
+              Stickers
+            </button>
+
             <button class="btn btn-primary draw-export-btn" id="drawExport" type="button">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/></svg>
               Export area
@@ -432,6 +438,36 @@
           </div>
 
           <div class="draw-stage" id="drawStage">
+          <div class="draw-stickers" id="drawStickers" aria-label="Sticker library" hidden>
+            <div class="stickers-head">
+              <span class="stickers-title">Stickers</span>
+              <span class="stickers-count" id="stickersCount"></span>
+              <button class="stickers-close" id="stickersClose" type="button" title="Close stickers" aria-label="Close stickers">
+                <svg viewBox="0 0 16 16" width="10" height="10" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+              </button>
+            </div>
+            <div class="stickers-controls">
+              <select id="stickerCategory" aria-label="Sticker category"></select>
+              <input id="stickerSearch" type="search" placeholder="Search stickers…" aria-label="Search stickers" autocomplete="off" spellcheck="false">
+              <button class="stickers-upload" id="stickersUpload" type="button" title="Turn an image into a reusable sticker">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
+                Upload an image
+              </button>
+              <input type="file" id="stickersFile" accept="image/*" hidden>
+            </div>
+            <div class="stickers-mine" id="stickersMine" hidden>
+              <span class="stickers-recent-label">Your stickers</span>
+              <div class="stickers-mine-list" id="stickersMineList"></div>
+            </div>
+            <div class="stickers-recent" id="stickersRecent" hidden>
+              <span class="stickers-recent-label">Recent</span>
+              <div class="stickers-recent-list" id="stickersRecentList"></div>
+            </div>
+            <div class="stickers-grid" id="stickersGrid"></div>
+            <p class="stickers-empty" id="stickersEmpty" hidden>No stickers match that search.</p>
+            <p class="stickers-hint">Click to place, or drag onto the canvas. A card marked 2 opens the logo-only and logo-with-name versions. Nothing fits? Upload an image and it becomes a sticker.</p>
+          </div>
+
             <canvas id="drawCanvas" tabindex="0" aria-label="Diagram drawing canvas"></canvas>
 
             <div class="draw-empty" id="drawEmpty">

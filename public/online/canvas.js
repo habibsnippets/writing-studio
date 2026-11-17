@@ -11,7 +11,7 @@
    stays in the browser so you can come back and change it.
    ============================================================ */
 
-import { STICKERS, STICKER_CATEGORIES, stickerDataUrl } from "./stickers.js";
+import { STICKERS, STICKER_CATEGORIES, stickerDataUrl } from "../stickers.js";
 
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 4;
@@ -1220,7 +1220,7 @@ export function mountCanvas(opts = {}) {
     renderRecents();
   }
 
-  function makeStickerButton(def, extraClass = "") {
+  function makeStickerButton(def, extraClass = "", onPick = null) {
     const button = document.createElement("button");
     button.type = "button";
     button.className = `sticker-item${def.wide ? " is-wide" : ""}${extraClass}`;
@@ -1237,12 +1237,107 @@ export function mountCanvas(opts = {}) {
     img.draggable = false;
     img.loading = "lazy";
     button.appendChild(img);
-    button.addEventListener("click", () => addSticker(def));
+    button.addEventListener("click", () => (onPick ? onPick(def) : addSticker(def)));
     button.addEventListener("dragstart", (event) => {
       event.dataTransfer.setData(STICKER_DRAG_TYPE, def.id);
       event.dataTransfer.setData("text/plain", def.label);
       event.dataTransfer.effectAllowed = "copy";
     });
+    return button;
+  }
+
+  /* Brands with a real mark ship two stickers: logo + name, and the mark
+     alone. The grid shows one card per brand and the card opens a small
+     picker, so the catalogue is not doubled. */
+  function stickerGroupKey(def) {
+    const base = def.variant === "logo" ? def.label.replace(/ logo$/, "") : def.label;
+    return `${def.category}:${base}`;
+  }
+
+  function groupStickers(defs) {
+    const groups = new Map();
+    for (const def of defs) {
+      const key = stickerGroupKey(def);
+      const group = groups.get(key);
+      if (group) group.push(def);
+      else groups.set(key, [def]);
+    }
+    return [...groups.values()];
+  }
+
+  let stickerPicker = null;
+
+  function closeStickerPicker() {
+    if (!stickerPicker) return;
+    stickerPicker.remove();
+    stickerPicker = null;
+    document.removeEventListener("pointerdown", onPickerOutside, true);
+    document.removeEventListener("keydown", onPickerKey, true);
+  }
+
+  function onPickerOutside(event) {
+    if (stickerPicker && !stickerPicker.contains(event.target)) closeStickerPicker();
+  }
+
+  function onPickerKey(event) {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    closeStickerPicker();
+  }
+
+  function openStickerPicker(group, anchor) {
+    closeStickerPicker();
+    const primary = group.find((def) => def.variant !== "logo") || group[0];
+    const box = document.createElement("div");
+    box.className = "sticker-picker";
+    box.setAttribute("role", "dialog");
+    box.setAttribute("aria-label", `Choose ${primary.label} sticker`);
+    for (const def of group) {
+      const option = document.createElement("button");
+      option.type = "button";
+      option.className = `sticker-picker-option${def.wide ? " is-wide" : ""}`;
+      const img = document.createElement("img");
+      img.src = def.src || stickerDataUrl(def);
+      img.alt = "";
+      img.width = def.w;
+      img.height = def.h;
+      img.draggable = false;
+      const caption = document.createElement("span");
+      caption.textContent = def.variant === "logo" ? "Logo only" : "Logo + name";
+      option.append(img, caption);
+      option.addEventListener("click", () => {
+        closeStickerPicker();
+        addSticker(def);
+      });
+      box.appendChild(option);
+    }
+    document.body.appendChild(box);
+    /* Open over the canvas, flipping sides when there is no room. */
+    const rect = anchor.getBoundingClientRect();
+    const margin = 8;
+    let left = rect.left - box.offsetWidth - margin;
+    if (left < margin) {
+      left = Math.min(rect.right + margin, window.innerWidth - box.offsetWidth - margin);
+    }
+    let top = rect.top;
+    if (top + box.offsetHeight > window.innerHeight - margin) {
+      top = Math.max(margin, window.innerHeight - box.offsetHeight - margin);
+    }
+    box.style.left = `${Math.max(margin, left)}px`;
+    box.style.top = `${top}px`;
+    stickerPicker = box;
+    document.addEventListener("pointerdown", onPickerOutside, true);
+    document.addEventListener("keydown", onPickerKey, true);
+    box.querySelector("button")?.focus({ preventScroll: true });
+  }
+
+  function makeStickerGroupButton(group) {
+    const primary = group.find((def) => def.variant !== "logo") || group[0];
+    const button = makeStickerButton(primary, " has-pair", () => openStickerPicker(group, button));
+    const suffix = primary.categoryLabel ? ` (${primary.categoryLabel})` : "";
+    button.title = `${primary.label}${suffix} — click to choose the logo or the logo with its name`;
+    button.setAttribute("aria-label", `Add ${primary.label} sticker${suffix} — choose logo or logo with name`);
+    button.setAttribute("aria-haspopup", "dialog");
     return button;
   }
 
@@ -1274,6 +1369,7 @@ export function mountCanvas(opts = {}) {
 
   function renderStickers() {
     if (!el.stickersGrid) return;
+    closeStickerPicker();
     const query = (el.stickerSearch?.value || "").trim().toLowerCase();
     const category = query ? "all" : el.stickerCategory?.value || "aws";
     const matches = STICKERS.filter((sticker) => {
@@ -1283,14 +1379,15 @@ export function mountCanvas(opts = {}) {
       return `${sticker.label} ${sticker.categoryLabel}`.toLowerCase().includes(query);
     });
     /* Fill the grid lazily per category, and cap wide searches. */
-    const shown = matches.slice(0, 200);
+    const groups = groupStickers(matches).slice(0, 200);
     const frag = document.createDocumentFragment();
-    for (const def of shown) frag.appendChild(makeStickerButton(def));
+    for (const group of groups) {
+      frag.appendChild(group.length > 1 ? makeStickerGroupButton(group) : makeStickerButton(group[0]));
+    }
     el.stickersGrid.replaceChildren(frag);
-    if (el.stickersEmpty) el.stickersEmpty.hidden = shown.length > 0;
+    if (el.stickersEmpty) el.stickersEmpty.hidden = groups.length > 0;
     if (el.stickersCount) {
-      el.stickersCount.textContent =
-        shown.length === matches.length ? `${matches.length}` : `${shown.length}/${matches.length}`;
+      el.stickersCount.textContent = `${groups.length}`;
     }
   }
 
@@ -1298,6 +1395,7 @@ export function mountCanvas(opts = {}) {
     if (!el.stickers) return;
     el.stickers.hidden = !open;
     el.stickersBtn?.setAttribute("aria-expanded", open ? "true" : "false");
+    if (!open) closeStickerPicker();
     if (open) {
       renderStickers();
       el.stickerSearch?.focus({ preventScroll: true });
@@ -1308,16 +1406,20 @@ export function mountCanvas(opts = {}) {
     if (!el.stickers) return;
     if (el.stickerCategory) {
       const logoCount = STICKERS.filter((sticker) => sticker.variant === "logo").length;
+      /* Counts describe cards: a brand's two versions share one card. */
+      const cardCount = (id) =>
+        STICKERS.filter(
+          (sticker) => (id === "all" || sticker.category === id) && sticker.variant !== "logo",
+        ).length;
       const choices = [
-        { id: "all", label: "All stickers" },
+        { id: "all", label: "All stickers", count: cardCount("all") },
         { id: "logos", label: "Logos only", count: logoCount },
-        ...STICKER_CATEGORIES,
+        ...STICKER_CATEGORIES.map((category) => ({ ...category, count: cardCount(category.id) })),
       ];
       for (const category of choices) {
         const option = document.createElement("option");
         option.value = category.id;
-        option.textContent =
-          category.id === "all" ? category.label : `${category.label} (${category.count})`;
+        option.textContent = `${category.label} (${category.count})`;
         el.stickerCategory.appendChild(option);
       }
       const known =
