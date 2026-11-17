@@ -43,10 +43,12 @@ const PDF_RENDER_WIDTH = PDF_DISPLAY_WIDTH * 2;
 const PDF_RENDER_MAX_EDGE = 2600;
 const HIGHLIGHT_COLOR = "#ffe066";
 const BINDABLE_TYPES = ["rect", "diamond", "ellipse", "image"];
-/* Tools that draw closed shapes. With one of these active the cursor still
-   previews a selection over an existing shape, and pressing that shape edits
-   it instead of drawing a new one on top of it. */
+/* Tools that draw closed shapes. With one of these active the rim of an
+   existing shape previews a selection, and pressing that rim edits the shape
+   instead of drawing on top of it. The interior stays a drawing surface. */
 const SHAPE_TOOLS = new Set(["rect", "diamond", "ellipse"]);
+/* How far from a shape outline the shape tools grab it, in screen pixels. */
+const SHAPE_GRAB = 7;
 /* Connection points are the four corners and the four edge midpoints,
    the same idea as Excalidraw's shape anchors. */
 const BIND_ANCHORS = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
@@ -678,6 +680,16 @@ function hitTest(el, x, y, tol) {
     return nx + ny <= 1;
   }
   return true;
+}
+
+/* True when the point is within `tol` of a closed shape's outline. Shrinking
+   the shape by the same tolerance leaves the interior free, so a shape can
+   still be drawn inside another one. */
+function nearOutline(el, x, y, tol) {
+  const b = boundsOf(el);
+  const inner = { ...el, x: b.x + tol, y: b.y + tol, w: b.w - tol * 2, h: b.h - tol * 2 };
+  if (inner.w <= 0 || inner.h <= 0) return true;
+  return hitTest(el, x, y, tol) && !hitTest(inner, x, y, 0);
 }
 
 function handlesFor(el) {
@@ -2665,6 +2677,17 @@ export function mountCanvas(opts = {}) {
     return null;
   }
 
+  /* Like hitElementAt, but only shapes and only their rim, which is what the
+     shape tools grab: clicking inside a shape keeps drawing a new shape. */
+  function outlineElementAt(x, y) {
+    const tol = SHAPE_GRAB / state.view.zoom;
+    for (let i = state.elements.length - 1; i >= 0; i--) {
+      const item = state.elements[i];
+      if (SHAPE_TOOLS.has(item.type) && nearOutline(item, x, y, tol)) return item;
+    }
+    return null;
+  }
+
   /* --- connector binding ----------------------------------- */
 
   function bindingById(id) {
@@ -2784,10 +2807,11 @@ export function mountCanvas(opts = {}) {
       return;
     }
     if (SHAPE_TOOLS.has(state.tool) && state.lastPointer) {
-      /* Over an existing shape the drawing tool turns into a selection
-         preview, so it is obvious that a press there will grab the shape. */
+      /* On the rim of an existing shape the drawing tool turns into a
+         selection preview, so it is obvious that a press there grabs the
+         shape. Inside the shape the crosshair stays: that area draws. */
       const p = state.lastPointer;
-      if (hitElementAt(p.x, p.y)) {
+      if (outlineElementAt(p.x, p.y)) {
         stage.style.cursor = "move";
         return;
       }
@@ -4326,11 +4350,11 @@ export function mountCanvas(opts = {}) {
       return;
     }
 
-    /* Pressing an existing shape with a shape tool drops into the select
-       tool for that shape: its style opens in the side panel and it can be
-       dragged or resized, instead of a new shape starting on top of it. */
+    /* Pressing the rim of an existing shape with a shape tool drops into the
+       select tool for that shape: its style opens in the side panel and it
+       can be dragged or resized. Pressing inside it still draws. */
     if (SHAPE_TOOLS.has(state.tool)) {
-      const hit = hitElementAt(p.x, p.y);
+      const hit = outlineElementAt(p.x, p.y);
       if (hit) {
         setTool("select");
         selectOnly(hit);
