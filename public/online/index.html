@@ -163,7 +163,7 @@
               </button>
             </div>
 
-            <button class="draw-icon draw-stickers-btn" id="drawStickersBtn" type="button" aria-expanded="false" aria-controls="drawStickers" title="Stickers — system design icons, logos and meme faces">
+            <button class="draw-icon draw-stickers-btn" id="drawStickersBtn" type="button" aria-expanded="false" aria-controls="drawStickers" title="Stickers — system design icons and company logos">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h10v10H4z"/><path d="m14 8 6 3.5V18H9.5L14 14V8Z"/><circle cx="8" cy="8.5" r="1.2"/></svg>
               Stickers
             </button>
@@ -330,6 +330,15 @@
             <div class="stickers-controls">
               <select id="stickerCategory" aria-label="Sticker category"></select>
               <input id="stickerSearch" type="search" placeholder="Search stickers…" aria-label="Search stickers" autocomplete="off" spellcheck="false">
+              <button class="stickers-upload" id="stickersUpload" type="button" title="Turn an image into a reusable sticker">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7.5 8.5 12 4l4.5 4.5"/><path d="M4 15v3.5A1.5 1.5 0 0 0 5.5 20h13a1.5 1.5 0 0 0 1.5-1.5V15"/></svg>
+                Upload an image
+              </button>
+              <input type="file" id="stickersFile" accept="image/*" hidden>
+            </div>
+            <div class="stickers-mine" id="stickersMine" hidden>
+              <span class="stickers-recent-label">Your stickers</span>
+              <div class="stickers-mine-list" id="stickersMineList"></div>
             </div>
             <div class="stickers-recent" id="stickersRecent" hidden>
               <span class="stickers-recent-label">Recent</span>
@@ -337,7 +346,7 @@
             </div>
             <div class="stickers-grid" id="stickersGrid"></div>
             <p class="stickers-empty" id="stickersEmpty" hidden>No stickers match that search.</p>
-            <p class="stickers-hint">Click to place, or drag onto the canvas.</p>
+            <p class="stickers-hint">Click to place, or drag onto the canvas. Nothing in the library fits? Upload an image and it becomes a sticker.</p>
           </div>
 
           <div class="draw-stage" id="drawStage">
