@@ -29,28 +29,6 @@
   --ease: cubic-bezier(0.22, 0.8, 0.24, 1);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    color-scheme: dark;
-
-    --bg: #09090c;
-    --panel: #13131b;
-    --panel-hi: #191924;
-
-    --line: rgba(255, 255, 255, 0.09);
-    --line-hi: rgba(255, 255, 255, 0.2);
-
-    --fg: #f3f3f6;
-    --fg-dim: #a6a6b8;
-    --fg-faint: #707084;
-
-    --brand-ink: #cfe0f5;
-    --accent: #38bdf8;
-
-    --wash: rgba(255, 255, 255, 0.045);
-  }
-}
-
 *,
 *::before,
 *::after { box-sizing: border-box; }
