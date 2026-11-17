@@ -3064,12 +3064,42 @@ export function mountCanvas(opts = {}) {
     return null;
   }
 
+  /* Elements that paint their whole box, hiding whatever sits beneath them
+     at this point. */
+  function paintsOver(item) {
+    if (item.type === "image") return true;
+    return SHAPE_TOOLS.has(item.type) && !!item.fill && item.fillStyle !== "none";
+  }
+
+  /* A label is picked by its glyph box, never by the tolerance ring around
+     it, and the box is tucked in a hair so a frame drawn flush against the
+     glyphs can still be grabbed on its own rim. */
+  function textHit(item, x, y) {
+    const b = boundsOf(item);
+    const inset = Math.min(2 / state.view.zoom, b.w / 4, b.h / 4);
+    return (
+      x >= b.x + inset && x <= b.x + b.w - inset &&
+      y >= b.y + inset && y <= b.y + b.h - inset
+    );
+  }
+
+  /* Text wins over anything drawn around it. A frame is hit anywhere inside
+     its bounds, so a box drawn after a label would always be the topmost
+     hit and the label inside could never be selected, moved or edited again.
+     The frame stays pickable anywhere else inside it or on its rim. A label
+     that an opaque shape or image covers stays out of the way, so the
+     visible element keeps the click. */
   function hitElementAt(x, y) {
     const tol = 6 / state.view.zoom;
+    let topmost = null;
     for (let i = state.elements.length - 1; i >= 0; i--) {
-      if (hitTest(state.elements[i], x, y, tol)) return state.elements[i];
+      const item = state.elements[i];
+      const isText = item.type === "text";
+      if (!(isText ? textHit(item, x, y) : hitTest(item, x, y, tol))) continue;
+      if (isText && !(topmost && paintsOver(topmost))) return item;
+      if (!topmost) topmost = item;
     }
-    return null;
+    return topmost;
   }
 
   /* Like hitElementAt, but only shapes and only their rim, which is what the
