@@ -43,6 +43,10 @@ const PDF_RENDER_WIDTH = PDF_DISPLAY_WIDTH * 2;
 const PDF_RENDER_MAX_EDGE = 2600;
 const HIGHLIGHT_COLOR = "#ffe066";
 const BINDABLE_TYPES = ["rect", "diamond", "ellipse", "image"];
+/* Tools that draw closed shapes. With one of these active the cursor still
+   previews a selection over an existing shape, and pressing that shape edits
+   it instead of drawing a new one on top of it. */
+const SHAPE_TOOLS = new Set(["rect", "diamond", "ellipse"]);
 /* Connection points are the four corners and the four edge midpoints,
    the same idea as Excalidraw's shape anchors. */
 const BIND_ANCHORS = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
@@ -2779,6 +2783,15 @@ export function mountCanvas(opts = {}) {
       stage.style.cursor = "text";
       return;
     }
+    if (SHAPE_TOOLS.has(state.tool) && state.lastPointer) {
+      /* Over an existing shape the drawing tool turns into a selection
+         preview, so it is obvious that a press there will grab the shape. */
+      const p = state.lastPointer;
+      if (hitElementAt(p.x, p.y)) {
+        stage.style.cursor = "move";
+        return;
+      }
+    }
     if (state.tool !== "select") {
       stage.style.cursor = "crosshair";
       return;
@@ -4311,6 +4324,21 @@ export function mountCanvas(opts = {}) {
       updateCount();
       render();
       return;
+    }
+
+    /* Pressing an existing shape with a shape tool drops into the select
+       tool for that shape: its style opens in the side panel and it can be
+       dragged or resized, instead of a new shape starting on top of it. */
+    if (SHAPE_TOOLS.has(state.tool)) {
+      const hit = hitElementAt(p.x, p.y);
+      if (hit) {
+        setTool("select");
+        selectOnly(hit);
+        beginMove(p);
+        updateHint();
+        render();
+        return;
+      }
     }
 
     if (state.tool !== "select") {
