@@ -132,6 +132,19 @@ function initials(label) {
   return words.slice(0, 3).map((w) => w[0]).join("").toUpperCase();
 }
 
+/* The mark on its own: same card, no name, logo drawn larger so it can be
+   used as a badge next to a shape or arrow. */
+function markCard(logo, color) {
+  return svg(
+    96,
+    96,
+    [
+      `<rect x="1" y="1" width="94" height="94" rx="12" fill="#fffdf7" stroke="#ddd5c4"/>`,
+      `<g transform="translate(24 24) scale(2)" fill="${logoInk(logo.hex || color)}"><path d="${logo.path}"/></g>`,
+    ].join("")
+  );
+}
+
 function wordmark(label, color, short) {
   const logo = LOGOS[label];
   const mark = short || initials(label);
@@ -655,24 +668,43 @@ const CATEGORIES = [
 const defs = [];
 const categories = [];
 
+/* Stable id per category + label, so saved recents keep pointing at the same
+   sticker even when the catalogue is reordered or extended. */
+const stickerKey = (label) =>
+  String(label).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
+function addDef(category, item, label, w, h, wide, art, variant = null) {
+  defs.push({
+    id: `${category.id}-${stickerKey(label)}`,
+    category: category.id,
+    categoryLabel: category.label,
+    label,
+    variant,
+    color: item.color || "#333333",
+    w,
+    h,
+    wide,
+    svg: art,
+  });
+}
+
 for (const category of CATEGORIES) {
   let count = 0;
   for (const item of category.items) {
-    const index = defs.length;
-    const def = {
-      id: `sticker-${index}`,
-      category: category.id,
-      categoryLabel: category.label,
-      label: item.label,
-      color: item.color || "#333333",
-      w: item.kind === "brand" ? 176 : 96,
-      h: item.kind === "brand" ? 60 : 112,
-      wide: item.kind === "brand",
-    };
-    if (item.kind === "brand") def.svg = wordmark(item.label, item.color, item.short);
-    else def.svg = tile(item.label, item.glyph, item.color);
-    defs.push(def);
-    count += 1;
+    const logo = LOGOS[item.label];
+    if (item.kind === "brand") {
+      /* Brands that have a real mark get two stickers: logo + name, and the
+         mark alone for use as a badge. */
+      addDef(category, item, item.label, 176, 60, true, wordmark(item.label, item.color, item.short));
+      count += 1;
+      if (logo) {
+        addDef(category, item, `${item.label} logo`, 96, 96, false, markCard(logo, item.color), "logo");
+        count += 1;
+      }
+    } else {
+      addDef(category, item, item.label, 96, 112, false, tile(item.label, item.glyph, item.color));
+      count += 1;
+    }
   }
   categories.push({ id: category.id, label: category.label, count });
 }

@@ -1189,8 +1189,8 @@ export function mountCanvas(opts = {}) {
     el.stickersMine.hidden = customStickers.length === 0;
   }
 
-  /* Category and recently used stickers survive a reload; labels are stored
-     rather than element ids so the list keeps working as the library grows. */
+  /* Category and recently used stickers survive a reload. Recents store the
+     sticker's stable id; older entries saved as labels still resolve. */
   function readStickerPrefs() {
     const prefs = { category: "aws", recent: [] };
     try {
@@ -1212,10 +1212,10 @@ export function mountCanvas(opts = {}) {
   const stickerPrefs = readStickerPrefs();
 
   function rememberSticker(def) {
-    /* Uploaded stickers already have their own row, and their labels are not
+    /* Uploaded stickers already have their own row, and their ids are not
        resolvable after a reload, so only library stickers are remembered. */
-    if (!STICKER_BY_LABEL.has(def.label)) return;
-    stickerPrefs.recent = [def.label, ...stickerPrefs.recent.filter((label) => label !== def.label)].slice(0, 12);
+    if (!STICKER_BY_ID.has(def.id)) return;
+    stickerPrefs.recent = [def.id, ...stickerPrefs.recent.filter((ref) => ref !== def.id)].slice(0, 12);
     saveStickerPrefs();
     renderRecents();
   }
@@ -1226,8 +1226,9 @@ export function mountCanvas(opts = {}) {
     button.className = `sticker-item${def.wide ? " is-wide" : ""}${extraClass}`;
     button.draggable = true;
     button.dataset.sticker = def.id;
-    button.title = `${def.label} — click to place, or drag onto the canvas`;
-    button.setAttribute("aria-label", `Add ${def.label} sticker`);
+    const suffix = def.categoryLabel ? ` (${def.categoryLabel})` : "";
+    button.title = `${def.label}${suffix} — click to place, or drag onto the canvas`;
+    button.setAttribute("aria-label", `Add ${def.label} sticker${suffix}`);
     const img = document.createElement("img");
     img.src = def.src || stickerDataUrl(def);
     img.alt = "";
@@ -1247,7 +1248,9 @@ export function mountCanvas(opts = {}) {
 
   function renderRecents() {
     if (!el.stickersRecent || !el.stickersRecentList) return;
-    const items = stickerPrefs.recent.map((label) => STICKER_BY_LABEL.get(label)).filter(Boolean);
+    const items = stickerPrefs.recent
+      .map((ref) => STICKER_BY_ID.get(ref) || STICKER_BY_LABEL.get(ref))
+      .filter(Boolean);
     const frag = document.createDocumentFragment();
     for (const def of items) frag.appendChild(makeStickerButton(def, " is-recent"));
     el.stickersRecentList.replaceChildren(frag);
@@ -1274,12 +1277,13 @@ export function mountCanvas(opts = {}) {
     const query = (el.stickerSearch?.value || "").trim().toLowerCase();
     const category = query ? "all" : el.stickerCategory?.value || "aws";
     const matches = STICKERS.filter((sticker) => {
+      if (category === "logos") return sticker.variant === "logo";
       if (category !== "all" && sticker.category !== category) return false;
       if (!query) return true;
       return `${sticker.label} ${sticker.categoryLabel}`.toLowerCase().includes(query);
     });
     /* Fill the grid lazily per category, and cap wide searches. */
-    const shown = matches.slice(0, 96);
+    const shown = matches.slice(0, 200);
     const frag = document.createDocumentFragment();
     for (const def of shown) frag.appendChild(makeStickerButton(def));
     el.stickersGrid.replaceChildren(frag);
@@ -1303,14 +1307,22 @@ export function mountCanvas(opts = {}) {
   function initStickers() {
     if (!el.stickers) return;
     if (el.stickerCategory) {
-      for (const category of [{ id: "all", label: "All stickers" }, ...STICKER_CATEGORIES]) {
+      const logoCount = STICKERS.filter((sticker) => sticker.variant === "logo").length;
+      const choices = [
+        { id: "all", label: "All stickers" },
+        { id: "logos", label: "Logos only", count: logoCount },
+        ...STICKER_CATEGORIES,
+      ];
+      for (const category of choices) {
         const option = document.createElement("option");
         option.value = category.id;
         option.textContent =
           category.id === "all" ? category.label : `${category.label} (${category.count})`;
         el.stickerCategory.appendChild(option);
       }
-      const known = stickerPrefs.category === "all" || STICKER_CATEGORIES.some((c) => c.id === stickerPrefs.category);
+      const known =
+        stickerPrefs.category === "all" ||
+        choices.some((category) => category.id === stickerPrefs.category);
       el.stickerCategory.value = known ? stickerPrefs.category : "aws";
       stickerPrefs.category = el.stickerCategory.value;
       el.stickerCategory.addEventListener("change", () => {
