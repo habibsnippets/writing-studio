@@ -3959,11 +3959,20 @@ export function mountCanvas(opts = {}) {
 
   /* --- export ---------------------------------------------- */
 
-  function renderCrop(rect, scale = 2) {
+  /* The crop is redrawn from the scene at export time, so the PNG's detail
+     is just output pixels per world unit. These bounds keep that number
+     high enough to stay sharp when the image is zoomed in a post, while
+     the pixel budget keeps the bitmap small enough to encode quickly. */
+  const EXPORT_MIN_SCALE = 3;
+  const EXPORT_MAX_SCALE = 6;
+  const EXPORT_MAX_PIXELS = 24_000_000;
+  const EXPORT_MAX_EDGE = 8192;
+
+  function renderCrop(rect, scale = EXPORT_MIN_SCALE) {
     const area = Math.max(1, rect.w * rect.h);
     let s = scale;
-    if (area * s * s > 12_000_000) s = Math.sqrt(12_000_000 / area);
-    s = Math.min(s, 8192 / Math.max(1, rect.w), 8192 / Math.max(1, rect.h));
+    if (area * s * s > EXPORT_MAX_PIXELS) s = Math.sqrt(EXPORT_MAX_PIXELS / area);
+    s = Math.min(s, EXPORT_MAX_EDGE / Math.max(1, rect.w), EXPORT_MAX_EDGE / Math.max(1, rect.h));
     s = Math.max(0.2, s);
 
     const out = document.createElement("canvas");
@@ -3977,13 +3986,15 @@ export function mountCanvas(opts = {}) {
     return out;
   }
 
-  /* How many output pixels a world unit deserves. Vector shapes look
-     right at 2x, but a PDF page bitmap carries around six pixels per
-     world unit; exporting it at 2x threw away two thirds of the detail
-     the page had already been rendered with. When the crop contains a
-     bitmap, follow its own density (capped, because renderCrop still
-     keeps the total pixel budget in check). */
+  /* How many output pixels a world unit deserves. A fixed 2x was less detail
+     than the screen showed at any zoom above 200%, so a zoomed-in export
+     looked soft next to the drawing it came from. The export now follows the
+     density the drawing is being viewed at (CSS zoom times device pixels),
+     and a bitmap in the crop still asks for its own density so a PDF page is
+     not flattened back to a fraction of what was rendered. renderCrop keeps
+     the total pixel budget in check. */
   function exportScaleFor(rect) {
+    const onScreen = Math.max(1, state.view?.zoom || 1) * Math.max(1, state.dpr || 1);
     let density = 0;
     for (const item of state.elements) {
       if (item.type !== "image" || !item.src || item.w <= 0) continue;
@@ -3992,7 +4003,7 @@ export function mountCanvas(opts = {}) {
       const natural = img?.naturalWidth || 0;
       if (natural > 0) density = Math.max(density, natural / item.w);
     }
-    return clamp(Math.max(2, density), 2, 6);
+    return clamp(Math.max(EXPORT_MIN_SCALE, onScreen, density), EXPORT_MIN_SCALE, EXPORT_MAX_SCALE);
   }
 
   function cropBlob() {

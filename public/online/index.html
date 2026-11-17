@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Online studio — Writing Studio</title>
-<meta name="description" content="A scratch space for short notes and diagrams that runs entirely in your browser tab. No account, no storage, nothing kept after you close it.">
+<meta name="description" content="A scratch space for short notes and diagrams that runs entirely in your browser. No account, no server: your work is saved on this device and stays until you delete it.">
 <meta name="robots" content="index, follow">
 <meta name="theme-color" content="#faf4e6" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#09090c" media="(prefers-color-scheme: dark)">
@@ -53,9 +53,10 @@
 
     <div class="rail-foot">
       <p>
-        <strong>Nothing is saved.</strong>
-        This tab holds your notes and drawings in memory. Close it, or reload,
-        and they are gone for good.
+        <strong>Saved in this browser.</strong>
+        Notes and drawings stay on this device until you delete them — close
+        the tab, come back later, and everything is still here. No account,
+        nothing uploaded.
       </p>
       <a href="/">← writingstudio.in</a>
     </div>
@@ -94,7 +95,7 @@
       </div>
       <div class="write-foot">
         <span id="wordCount">0 words</span>
-        <span class="foot-hint" id="footHint">Kept in this tab only</span>
+        <span class="foot-hint" id="footHint">Saved in this browser</span>
       </div>
     </section>
 
@@ -458,7 +459,7 @@
 
           <div class="draw-foot">
             <span id="drawCount">0 elements</span>
-            <span class="draw-status" id="drawStatus">In this tab</span>
+            <span class="draw-status" id="drawStatus">Saved</span>
             <div class="draw-zoom">
               <button id="drawZoomOut" type="button" title="Zoom out" aria-label="Zoom out">−</button>
               <button id="drawZoomLabel" type="button" title="Reset to 100%">100%</button>

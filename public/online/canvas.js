@@ -6,12 +6,13 @@
    styling, undo, pan/zoom, and a screenshot-style export that
    saves a PNG into the post's asset folder.
 
-   The scene is kept in memory per note. The PNG is
-   the artifact that goes into the article; the editable scene
-   stays in the browser so you can come back and change it.
+   The scene is saved in the browser per note, so a drawing is
+   still there after a reload and can be changed again. The PNG
+   is the artifact that goes into the article.
    ============================================================ */
 
 import { STICKERS, STICKER_CATEGORIES, stickerDataUrl } from "../stickers.js";
+import { kvGet, kvSet, kvRemove, putImageBlob, getImageBlob } from "./store.js";
 
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 4;
@@ -23,19 +24,9 @@ const STORE_PREFIX = "writing-studio:canvas:";
 const TOOLS_COLLAPSE_KEY = "writing-studio:draw-tools:collapsed";
 const STYLE_PANEL_KEY = "writing-studio:draw-tools:panel";
 const STICKER_PREFS_KEY = "writing-studio:stickers";
-const IMAGE_DB_NAME = "writing-studio";
-const IMAGE_DB_STORE = "images";
 const IMAGE_DB_PREFIX = "idb:";
 const STICKER_DRAG_TYPE = "application/x-writing-studio-sticker";
 
-/* The online studio is ephemeral by design: scenes live in this module for
-   the life of the tab and are never written to the visitor's disk. */
-const sceneMemory = new Map();
-const memStore = {
-  getItem: (key) => (sceneMemory.has(key) ? sceneMemory.get(key) : null),
-  setItem: (key, value) => { sceneMemory.set(key, String(value)); },
-  removeItem: (key) => { sceneMemory.delete(key); },
-};
 const PDF_JS_ROOT = "/online/vendor/pdfjs/";
 const PDF_MAX_PAGES = 20;
 /* PDF pages are shown at up to 660 CSS px wide. Render them at 2x that
@@ -953,18 +944,9 @@ export function mountCanvas(opts = {}) {
   const IMAGE_MAX_BYTES = 2_500_000;
   const imageCache = new Map();
 
-  /* Imported page bitmaps would normally go to IndexedDB. Online they stay
-     in memory with the rest of the session. */
-  const imageBlobs = new Map();
-
-  async function putImageBlob(id, blob) {
-    if (blob.size > 30_000_000) throw new Error("That page is too large to keep in this tab");
-    imageBlobs.set(id, blob);
-  }
-
-  async function getImageBlob(id) {
-    return imageBlobs.get(id) || null;
-  }
+  /* Imported page bitmaps go to the browser store (see store.js) and the
+     scene keeps only an "idb:" token, so a saved drawing still has its pages
+     after a reload. */
 
   function imageEntry(src) {
     let entry = imageCache.get(src);
@@ -1701,7 +1683,7 @@ export function mountCanvas(opts = {}) {
     el.pdfImport.hidden = true;
     el.pdfImport.disabled = true;
     el.pdfCancel.disabled = false;
-    setPdfNote("Choose a PDF from your computer — it stays in this tab.");
+    setPdfNote("Choose a PDF from your computer — the pages are added to your drawing.");
     el.pdfUrlInput.value = "";
     el.pdfUrlInput.focus({ preventScroll: true });
   }
@@ -2085,16 +2067,20 @@ export function mountCanvas(opts = {}) {
 
   /* --- persistence ----------------------------------------- */
 
-  function writeScene() {
-    if (!state.key) return;
+  /* Scenes are written to the browser store (IndexedDB), so a note keeps its
+     drawing after the tab is closed. */
+  async function writeScene() {
+    if (!state.key || !sceneReady) return;
+    const key = state.key;
     try {
       const data = JSON.stringify({
         elements: state.elements,
         view: state.view,
         style: state.style,
+        savedAt: Date.now(),
       });
-      memStore.setItem(state.key, data);
-      setStatus("in this tab", "saved");
+      await kvSet(key, data);
+      if (state.key === key) setStatus("saved", "saved");
     } catch {
       setStatus("not saved", "error");
     }
@@ -2103,7 +2089,7 @@ export function mountCanvas(opts = {}) {
   function scheduleSave() {
     setStatus("saving…", "dirty");
     clearTimeout(state.saveTimer);
-    state.saveTimer = setTimeout(writeScene, 450);
+    state.saveTimer = setTimeout(() => { writeScene(); }, 400);
   }
 
   function flushScene() {
@@ -2111,15 +2097,16 @@ export function mountCanvas(opts = {}) {
     writeScene();
   }
 
-  function loadScene() {
-    let data = null;
+  async function readScene(key) {
     try {
-      const raw = memStore.getItem(state.key);
-      if (raw) data = JSON.parse(raw);
+      const raw = await kvGet(key);
+      return raw ? JSON.parse(raw) : null;
     } catch {
-      data = null;
+      return null;
     }
+  }
 
+  function applyScene(data) {
     state.elements = Array.isArray(data?.elements) ? data.elements : [];
     /* Scenes saved before auto-sizing may carry a fixed text width, and
        connectors used to know only "curved or not" plus a single implied
@@ -2156,21 +2143,32 @@ export function mountCanvas(opts = {}) {
     resetHistory();
     syncStyleUI();
     updateUI();
-    setStatus(data ? "in this tab" : "new drawing", data ? "saved" : "dirty");
+    setStatus(data ? "saved" : "new drawing", data ? "saved" : "dirty");
     render();
   }
+
+  /* Switching notes is asynchronous because the scene comes from IndexedDB.
+     `sceneLoad` tracks the newest request so a slower read for the previous
+     note cannot overwrite the one now on screen. */
+  let sceneLoad = Promise.resolve();
+  let sceneToken = 0;
+  /* A save must not land before the stored scene has been read, or an empty
+     canvas would overwrite the drawing that is still loading. */
+  let sceneReady = true;
 
   function setSlug(slug, { migrate = false, reset = false } = {}) {
     const next = slug || null;
     const nextKey = keyFor(next);
-    if (nextKey === state.key && !reset) return;
+    if (nextKey === state.key && !reset) return sceneLoad;
 
     const oldKey = state.key;
     if (oldKey) flushScene();
     if (!el.pdfPanel.hidden) closePdfPanel({ focus: false });
 
     if (reset) {
-      try { memStore.removeItem(nextKey); } catch {}
+      sceneToken += 1;
+      sceneReady = true;
+      kvRemove(nextKey).catch(() => {});
       state.elements = [];
       state.selected.clear();
       state.view = { x: 0, y: 0, zoom: 1 };
@@ -2190,30 +2188,49 @@ export function mountCanvas(opts = {}) {
       setStatus("new drawing", "dirty");
       render();
       scheduleSave();
-      return;
+      return sceneLoad;
     }
 
-    /* First save of a brand-new post: move the scratch scene to the
-       real slug. Keep the in-memory state (and any open export panel)
-       because the scene itself did not change. */
+    /* First save of a brand-new note: move the scratch scene to the real
+       key. Keep the in-memory state (and any open export panel) because the
+       scene itself did not change. */
     if (migrate && !state.slug && next) {
-      try {
-        const data = memStore.getItem(oldKey);
-        if (data && !memStore.getItem(nextKey)) {
-          memStore.setItem(nextKey, data);
-          memStore.removeItem(oldKey);
+      sceneToken += 1;
+      sceneReady = true;
+      sceneLoad = (async () => {
+        const data = await kvGet(oldKey);
+        if (data && !(await kvGet(nextKey))) {
+          await kvSet(nextKey, data);
+          await kvRemove(oldKey);
         }
-      } catch {}
+      })().catch(() => {});
       state.slug = next;
       state.key = nextKey;
       scheduleSave();
-      return;
+      return sceneLoad;
     }
 
     state.slug = next;
     state.key = nextKey;
-    loadScene();
-    if (state.isOpen) requestAnimationFrame(resize);
+    const token = ++sceneToken;
+    const key = nextKey;
+    sceneReady = false;
+    sceneLoad = (async () => {
+      try {
+        const data = await readScene(key);
+        if (token !== sceneToken || state.key !== key) return;
+        applyScene(data);
+        if (state.isOpen) requestAnimationFrame(resize);
+      } finally {
+        if (token === sceneToken) sceneReady = true;
+      }
+    })().catch(() => {});
+    return sceneLoad;
+  }
+
+  /* Deleting a note removes its drawing from the browser store too. */
+  function dropScene(slug) {
+    return kvRemove(keyFor(slug)).catch(() => {});
   }
 
   function resetHistory() {
@@ -3938,11 +3955,20 @@ export function mountCanvas(opts = {}) {
 
   /* --- export ---------------------------------------------- */
 
-  function renderCrop(rect, scale = 2) {
+  /* The crop is redrawn from the scene at export time, so the PNG's detail
+     is just output pixels per world unit. These bounds keep that number
+     high enough to stay sharp when the image is zoomed in a post, while
+     the pixel budget keeps the bitmap small enough to encode quickly. */
+  const EXPORT_MIN_SCALE = 3;
+  const EXPORT_MAX_SCALE = 6;
+  const EXPORT_MAX_PIXELS = 24_000_000;
+  const EXPORT_MAX_EDGE = 8192;
+
+  function renderCrop(rect, scale = EXPORT_MIN_SCALE) {
     const area = Math.max(1, rect.w * rect.h);
     let s = scale;
-    if (area * s * s > 12_000_000) s = Math.sqrt(12_000_000 / area);
-    s = Math.min(s, 8192 / Math.max(1, rect.w), 8192 / Math.max(1, rect.h));
+    if (area * s * s > EXPORT_MAX_PIXELS) s = Math.sqrt(EXPORT_MAX_PIXELS / area);
+    s = Math.min(s, EXPORT_MAX_EDGE / Math.max(1, rect.w), EXPORT_MAX_EDGE / Math.max(1, rect.h));
     s = Math.max(0.2, s);
 
     const out = document.createElement("canvas");
@@ -3956,13 +3982,15 @@ export function mountCanvas(opts = {}) {
     return out;
   }
 
-  /* How many output pixels a world unit deserves. Vector shapes look
-     right at 2x, but a PDF page bitmap carries around six pixels per
-     world unit; exporting it at 2x threw away two thirds of the detail
-     the page had already been rendered with. When the crop contains a
-     bitmap, follow its own density (capped, because renderCrop still
-     keeps the total pixel budget in check). */
+  /* How many output pixels a world unit deserves. A fixed 2x was less detail
+     than the screen showed at any zoom above 200%, so a zoomed-in export
+     looked soft next to the drawing it came from. The export now follows the
+     density the drawing is being viewed at (CSS zoom times device pixels),
+     and a bitmap in the crop still asks for its own density so a PDF page is
+     not flattened back to a fraction of what was rendered. renderCrop keeps
+     the total pixel budget in check. */
   function exportScaleFor(rect) {
+    const onScreen = Math.max(1, state.view?.zoom || 1) * Math.max(1, state.dpr || 1);
     let density = 0;
     for (const item of state.elements) {
       if (item.type !== "image" || !item.src || item.w <= 0) continue;
@@ -3971,7 +3999,7 @@ export function mountCanvas(opts = {}) {
       const natural = img?.naturalWidth || 0;
       if (natural > 0) density = Math.max(density, natural / item.w);
     }
-    return clamp(Math.max(2, density), 2, 6);
+    return clamp(Math.max(EXPORT_MIN_SCALE, onScreen, density), EXPORT_MIN_SCALE, EXPORT_MAX_SCALE);
   }
 
   function cropBlob() {
@@ -5854,9 +5882,13 @@ export function mountCanvas(opts = {}) {
 
   /* --- public surface -------------------------------------- */
 
-  function open({ focus = true } = {}) {
+  async function open({ focus = true } = {}) {
     state.isOpen = true;
     resize();
+    /* Wait for the saved scene before painting, so switching to a note shows
+       its drawing straight away instead of an empty canvas. */
+    await sceneLoad.catch(() => {});
+    if (!state.isOpen) return;
     requestAnimationFrame(() => {
       resize();
       updateUI();
@@ -5886,5 +5918,5 @@ export function mountCanvas(opts = {}) {
   initEvents();
   setSlug(opts.getSlug?.() || null);
 
-  return { open, close, setSlug, render, fitView };
+  return { open, close, setSlug, dropScene, render, fitView };
 }

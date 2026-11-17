@@ -1,11 +1,13 @@
 /* ============================================================
    Writing Studio — online studio
-   A scratch pad for notes and diagrams. Everything lives in this
-   tab: no localStorage, no IndexedDB, no server, no cookies. The
+   Notes and diagrams are kept in the browser (IndexedDB, see
+   store.js), so they survive a reload and are only removed when
+   the visitor deletes them. Nothing is sent to a server. The
    canvas engine is the same one the local app uses.
    ============================================================ */
 
 import { mountCanvas } from "./canvas.js";
+import { kvGet, kvSet } from "./store.js";
 
 /* --- dom ---------------------------------------------------- */
 
@@ -45,6 +47,56 @@ const uid = () =>
   `n-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 
 const activeNote = () => notes.find((note) => note.id === activeId) || null;
+
+/* --- notebook storage ---------------------------------------- */
+
+const NOTES_KEY = "notes";
+let saveTimer = 0;
+/* Nothing may be written before the stored notebook has been read, or a save
+   triggered while the page is still starting up would overwrite it with an
+   empty list. */
+let notebookLoaded = false;
+
+/* The whole notebook is written at once: notes, their text, any embedded
+   images and which note was open. IndexedDB has room for the images that
+   would not fit in localStorage. */
+function saveNotes() {
+  clearTimeout(saveTimer);
+  if (!notebookLoaded) return;
+  kvSet(NOTES_KEY, JSON.stringify({ notes, activeId, savedAt: Date.now() })).catch(() => {});
+}
+
+function scheduleSave() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(saveNotes, 250);
+}
+
+async function loadNotes() {
+  let data = null;
+  try {
+    data = JSON.parse((await kvGet(NOTES_KEY)) || "null");
+  } catch {
+    data = null;
+  }
+  if (!Array.isArray(data?.notes) || !data.notes.length) return false;
+
+  for (const saved of data.notes) {
+    if (!saved || typeof saved !== "object") continue;
+    notes.push({
+      id: String(saved.id || uid()),
+      title: String(saved.title || ""),
+      body: String(saved.body || ""),
+      mode: saved.mode === "draw" ? "draw" : "write",
+      drew: !!saved.drew,
+      images: Array.isArray(saved.images) ? saved.images.filter((src) => typeof src === "string") : [],
+      updated: Number(saved.updated) || Date.now(),
+    });
+  }
+  if (!notes.length) return false;
+
+  activeId = notes.some((note) => note.id === data.activeId) ? data.activeId : notes[0].id;
+  return true;
+}
 
 /* --- helpers ------------------------------------------------ */
 
@@ -226,12 +278,14 @@ function wordsIn(note) {
 function touch(note) {
   if (!note) return;
   note.updated = Date.now();
+  scheduleSave();
 }
 
 function createNote({ focus = true } = {}) {
   const note = { id: uid(), title: "", body: "", mode: "write", drew: false, updated: Date.now() };
   notes.unshift(note);
   activeId = note.id;
+  scheduleSave();
   syncAll({ focus });
   return note;
 }
@@ -242,6 +296,7 @@ function selectNote(id) {
   if (!note) return;
   commitDrawCount();
   activeId = id;
+  scheduleSave();
   syncAll({ focus: false });
   /* On a phone the rail covers the whole workspace; get out of the way. */
   if (window.innerWidth <= 820) setRail(false);
@@ -257,6 +312,9 @@ function removeNote(id) {
   const index = notes.findIndex((note) => note.id === id);
   if (index === -1) return;
   notes.splice(index, 1);
+  /* Deleting a note takes its drawing with it; nothing else removes scenes. */
+  canvasApi?.dropScene(id);
+  scheduleSave();
   if (activeId === id) {
     activeId = notes[0]?.id || null;
     if (!activeId) createNote({ focus: false });
@@ -271,7 +329,10 @@ function commitDrawCount() {
   const note = activeNote();
   if (!note || note.mode !== "draw") return;
   const count = Number.parseInt((drawCount?.textContent || "").replace(/\D+/g, ""), 10);
-  note.drew = note.drew || (Number.isFinite(count) && count > 0);
+  if (!note.drew && Number.isFinite(count) && count > 0) {
+    note.drew = true;
+    scheduleSave();
+  }
 }
 
 /* --- rendering ----------------------------------------------- */
@@ -376,12 +437,12 @@ function setMode(mode) {
     ensureCanvas();
     canvasApi.setSlug(note.id);
     canvasApi.open();
-    footHint.textContent = "Held in this tab";
+    footHint.textContent = "Saved in this browser";
   } else {
     canvasApi?.close();
     drawPane.hidden = true;
     writePane.hidden = false;
-    footHint.textContent = "Kept in this tab only";
+    footHint.textContent = "Saved in this browser";
   }
 }
 
@@ -467,7 +528,7 @@ noteBody.addEventListener("input", () => {
 });
 
 /* The write pane is a plain textarea, so a browser drops an image on paste.
-   Keep the exported PNG in this tab as a data URL and embed it in the note. */
+   Keep the exported PNG in the note as a data URL and embed it. */
 function imageFromClipboard(data) {
   for (const item of Array.from(data?.items || [])) {
     if (item.kind === "file" && item.type.startsWith("image/")) return item.getAsFile();
@@ -505,7 +566,7 @@ noteBody.addEventListener("paste", async (event) => {
     noteBody.setRangeText(`${lead}![diagram](${token})\n\n`, start, end, "end");
     noteBody.dispatchEvent(new Event("input", { bubbles: true }));
     noteBody.focus();
-    toast("Diagram embedded in the note · kept in this tab");
+    toast("Diagram embedded in the note");
   } catch (err) {
     toast(err.message || "Could not paste the image");
   }
@@ -515,6 +576,7 @@ modeTabs.addEventListener("click", (event) => {
   const tab = event.target.closest(".mode-tab");
   if (!tab) return;
   setMode(tab.dataset.mode);
+  scheduleSave();
   if (tab.dataset.mode === "write") noteBody.focus();
 });
 
@@ -564,13 +626,16 @@ document.addEventListener("keydown", (event) => {
   }
 });
 
-/* The tab is the whole store: ask before a reload or close throws it away. */
-window.addEventListener("beforeunload", (event) => {
+/* Nothing is thrown away on close, so the last keystroke is written out
+   instead of warning about it. */
+function flushNotes() {
   commitDrawCount();
-  const atRisk = notes.some((note) => note.body.trim().length > 0 || note.drew);
-  if (!atRisk) return;
-  event.preventDefault();
-  event.returnValue = "";
+  saveNotes();
+}
+
+window.addEventListener("pagehide", flushNotes);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") flushNotes();
 });
 
 window.addEventListener("resize", () => {
@@ -588,5 +653,10 @@ window.addEventListener("resize", () => {
 /* A phone opens straight into the editor, not a full-screen note list. */
 setRail(window.innerWidth > 820);
 setPreview(previewOn);
-createNote({ focus: true });
+
+/* Whatever was here last time comes back, and a first visit starts a note. */
+const restored = await loadNotes();
+notebookLoaded = true;
+if (restored) syncAll({ focus: false });
+else createNote({ focus: true });
 noteBody.focus();
