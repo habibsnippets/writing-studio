@@ -70,6 +70,9 @@ const ARROWHEADS = ["none", "arrow", "triangle", "bar", "dot"];
    round the right-angle corners are. */
 const ELBOW_STUB = 22;
 const ELBOW_CORNER = 10;
+/* Elements whose stroke can carry a dash pattern and therefore flow. */
+const FLOW_TYPES = new Set(["line", "arrow", "rect", "diamond", "ellipse", "pen"]);
+const FLOW_STROKES = new Set(["dashed", "dotted"]);
 
 const STROKE_COLORS = [
   "#1e1e1e", "#f3f3f6", "#5c5f66", "#e03131", "#2f9e44", "#1971c2",
@@ -99,12 +102,12 @@ const TOOL_KEYS = {
    edit. The style panel only shows the groups that apply, so picking the
    pen does not offer fill options it cannot use. */
 const STYLE_GROUPS = {
-  rect: ["stroke", "fill", "filltype", "width", "line", "edges", "sketch", "opacity"],
-  diamond: ["stroke", "fill", "filltype", "width", "line", "edges", "sketch", "opacity"],
-  ellipse: ["stroke", "fill", "filltype", "width", "line", "edges", "sketch", "opacity"],
+  rect: ["stroke", "fill", "filltype", "width", "line", "flow", "edges", "sketch", "opacity"],
+  diamond: ["stroke", "fill", "filltype", "width", "line", "flow", "edges", "sketch", "opacity"],
+  ellipse: ["stroke", "fill", "filltype", "width", "line", "flow", "edges", "sketch", "opacity"],
   line: ["stroke", "width", "line", "flow", "path", "start", "end", "opacity"],
   arrow: ["stroke", "width", "line", "flow", "path", "start", "end", "opacity"],
-  pen: ["stroke", "width", "opacity"],
+  pen: ["stroke", "width", "line", "flow", "opacity"],
   highlight: ["stroke", "width", "opacity"],
   text: ["stroke", "font", "opacity"],
   image: ["opacity"],
@@ -253,18 +256,20 @@ function pathStyleOf(item) {
   return item?.curve ? "curved" : "sharp";
 }
 
-/* A dotted connector flows unless the writer explicitly turned Flow off.
-   Missing `flow` is the default, so older dotted drawings animate too. */
+/* Dashed and dotted strokes flow unless the writer explicitly turned Flow
+   off. Missing `flow` is the default, so older drawings animate too. */
 function isFlowAnimated(item) {
   return !!item
-    && (item.type === "line" || item.type === "arrow")
-    && item.strokeStyle === "dotted"
+    && FLOW_TYPES.has(item.type)
+    && FLOW_STROKES.has(item.strokeStyle)
     && item.flow !== false;
 }
 
 function flowDashPeriod(item) {
   const sw = Math.max(1, item.strokeWidth);
-  return 0.5 + sw * 2.4 + 3;
+  return item.strokeStyle === "dashed"
+    ? sw * 7 + 7
+    : 0.5 + sw * 2.4 + 3;
 }
 
 /* Which end marks a connector carries. Stored per element; old scenes
@@ -781,8 +786,8 @@ function blankElement(type, x, y, w = 0, h = 0, style = {}) {
         : defaultEnd;
     el.startBinding = null;
     el.endBinding = null;
-    el.flow = style.flow !== false;
   }
+  el.flow = style.flow !== false;
   if (type === "pen" || type === "highlight") {
     el.points = [{ x: 0, y: 0 }];
   }
@@ -854,6 +859,7 @@ export function mountCanvas(opts = {}) {
     exportSnippet: $("exportSnippet"),
     exportSave: $("exportSave"),
     exportCopy: $("exportCopy"),
+    exportCopySvg: $("exportCopySvg"),
     exportDownload: $("exportDownload"),
     exportSaveSvg: $("exportSaveSvg"),
     exportDownloadSvg: $("exportDownloadSvg"),
@@ -2620,7 +2626,7 @@ export function mountCanvas(opts = {}) {
     g.restore();
   }
 
-  function outlinePoints(item) {
+  function outlinePoints(item, ellipseSteps = 40) {
     const { x, y, w, h } = item;
     if (item.type === "rect" || item.type === "diamond") {
       return roundedPolygonPoints(boxVertices(item), cornerRadius(item), 8);
@@ -2628,9 +2634,8 @@ export function mountCanvas(opts = {}) {
     const pts = [];
     const cx = x + w / 2;
     const cy = y + h / 2;
-    const count = 40;
-    for (let i = 0; i < count; i++) {
-      const a = (i / count) * Math.PI * 2;
+    for (let i = 0; i < ellipseSteps; i++) {
+      const a = (i / ellipseSteps) * Math.PI * 2;
       pts.push({ x: cx + Math.cos(a) * (w / 2), y: cy + Math.sin(a) * (h / 2) });
     }
     return pts;
@@ -2662,13 +2667,14 @@ export function mountCanvas(opts = {}) {
     g.restore();
   }
 
-  function drawBox(g, item) {
+  function drawBox(g, item, { skipStroke = false, strokeOnly = false, phase = 0 } = {}) {
     if (item.w <= 0 || item.h <= 0) return;
-    fillBox(g, item);
+    if (!strokeOnly) fillBox(g, item);
+    if (skipStroke) return;
     if (item.roughness > 0) {
-      roughStroke(g, item, outlinePoints(item), true);
+      roughStroke(g, item, outlinePoints(item), true, phase);
     } else {
-      applyStroke(g, item);
+      applyStroke(g, item, phase);
       traceBox(g, item);
       g.stroke();
     }
@@ -2777,10 +2783,10 @@ export function mountCanvas(opts = {}) {
     return out;
   }
 
-  function drawPen(g, item) {
+  function drawPen(g, item, { skipStroke = false, phase = 0 } = {}) {
     const pts = absPoints(item);
-    if (!pts.length) return;
-    applyStroke(g, item);
+    if (!pts.length || skipStroke) return;
+    applyStroke(g, item, phase);
 
     /* A click with the pen is a dot, not an invisible zero-length path. */
     if (pts.length === 1) {
@@ -2959,10 +2965,10 @@ export function mountCanvas(opts = {}) {
     g.globalAlpha = clamp(item.opacity ?? 1, 0, 1);
     if (item.type === "text") drawText(g, item);
     else if (item.type === "image") drawImageElement(g, item);
-    else if (item.type === "pen") drawPen(g, item);
+    else if (item.type === "pen") drawPen(g, item, opts);
     else if (item.type === "highlight") drawHighlight(g, item);
     else if (item.type === "line" || item.type === "arrow") drawLinear(g, item, opts);
-    else drawBox(g, item);
+    else drawBox(g, item, opts);
     g.restore();
   }
 
@@ -4282,17 +4288,49 @@ export function mountCanvas(opts = {}) {
   }
 
   function svgPathData(item, rect) {
+    /* Coordinates are in the crop's world box, not screen pixels. */
+    const fx = (p) => Math.round((p.x - rect.x) * 100) / 100;
+    const fy = (p) => Math.round((p.y - rect.y) * 100) / 100;
+    const polyline = (pts, closed = false) => {
+      if (pts.length < 2) return "";
+      let d = `M${fx(pts[0])} ${fy(pts[0])}`;
+      for (let i = 1; i < pts.length; i++) d += ` L${fx(pts[i])} ${fy(pts[i])}`;
+      return closed ? `${d} Z` : d;
+    };
+
+    if (item.type === "rect" || item.type === "diamond" || item.type === "ellipse") {
+      return polyline(outlinePoints(item, 96), true);
+    }
+    if (item.type === "pen") {
+      const pts = absPoints(item);
+      if (pts.length < 2) return "";
+      let d = `M${fx(pts[0])} ${fy(pts[0])}`;
+      if (pts.length === 2) {
+        d += ` L${fx(pts[1])} ${fy(pts[1])}`;
+        return d;
+      }
+      /* Match drawPen's quadratic smoothing through segment midpoints. */
+      for (let i = 1; i < pts.length - 1; i++) {
+        const mx = (pts[i].x + pts[i + 1].x) / 2;
+        const my = (pts[i].y + pts[i + 1].y) / 2;
+        d += ` Q${fx(pts[i])} ${fy(pts[i])} ${fx({ x: mx, y: my })} ${fy({ x: mx, y: my })}`;
+      }
+      const last = pts[pts.length - 1];
+      return `${d} L${fx(last)} ${fy(last)}`;
+    }
+
     const style = pathStyleOf(item);
     const pts = style === "elbow"
       ? roundedPolylinePoints(visualPoints(item), ELBOW_CORNER)
       : visualPoints(item);
-    if (pts.length < 2) return "";
-    /* Coordinates are in the crop's world box, not screen pixels. */
-    const fx = (p) => Math.round((p.x - rect.x) * 100) / 100;
-    const fy = (p) => Math.round((p.y - rect.y) * 100) / 100;
-    let d = `M${fx(pts[0])} ${fy(pts[0])}`;
-    for (let i = 1; i < pts.length; i++) d += ` L${fx(pts[i])} ${fy(pts[i])}`;
-    return d;
+    return polyline(pts);
+  }
+
+  function flowDashArray(item) {
+    const sw = Math.max(1, item.strokeWidth);
+    return item.strokeStyle === "dashed"
+      ? `${sw * 4 + 4} ${sw * 3 + 3}`
+      : `0.5 ${sw * 2.4 + 3}`;
   }
 
   function flowSvgMarkup(rect, imageHref) {
@@ -4307,11 +4345,10 @@ export function mountCanvas(opts = {}) {
       const period = flowDashPeriod(item);
       const keyframes = `flow${index}`;
       styles.push(`@keyframes ${keyframes}{to{stroke-dashoffset:-${period.toFixed(2)}}}`);
-      const gap = Math.max(1, item.strokeWidth) * 2.4 + 3;
       paths.push(
         `<path class="flow-line" d="${d}" fill="none" stroke="${escapeHtml(item.stroke || "#1e1e1e")}" ` +
         `stroke-width="${Math.max(0.5, item.strokeWidth)}" stroke-linecap="round" ` +
-        `stroke-linejoin="round" stroke-dasharray="0.5 ${gap}" opacity="${clamp(item.opacity ?? 1, 0, 1)}" ` +
+        `stroke-linejoin="round" stroke-dasharray="${flowDashArray(item)}" opacity="${clamp(item.opacity ?? 1, 0, 1)}" ` +
         `style="animation:${keyframes} ${FLOW_PERIOD}ms linear infinite"/>`
       );
     });
@@ -4423,6 +4460,8 @@ export function mountCanvas(opts = {}) {
     const animated = rectHasFlow(r);
     el.exportSaveSvg.hidden = !animated || el.exportSave.hidden;
     el.exportSaveSvg.disabled = !animated;
+    el.exportCopySvg.hidden = !animated;
+    el.exportCopySvg.disabled = !animated;
     el.exportDownloadSvg.hidden = !animated;
     el.exportDownloadSvg.disabled = !animated;
     el.exportInsert.hidden = !state.exportMarkdown;
@@ -4529,6 +4568,40 @@ export function mountCanvas(opts = {}) {
       notify("PNG copied to the clipboard");
     } catch (err) {
       notify(err.message || "Could not copy the image");
+    }
+  }
+
+  async function copyExportSvg() {
+    try {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+        throw new Error("This browser cannot copy SVG — use Download SVG instead");
+      }
+      const blob = await flowSvgBlob();
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result || ""));
+        reader.onerror = () => reject(new Error("Could not read the SVG"));
+        reader.readAsDataURL(blob);
+      });
+      const plain = `![diagram](${dataUrl})`;
+      const html = `<img src="${dataUrl}" alt="diagram">`;
+      const parts = {
+        "text/plain": new Blob([plain], { type: "text/plain" }),
+        "text/html": new Blob([html], { type: "text/html" }),
+      };
+      if (!ClipboardItem.supports || ClipboardItem.supports("image/svg+xml")) {
+        parts["image/svg+xml"] = blob;
+      }
+      try {
+        await navigator.clipboard.write([new ClipboardItem(parts)]);
+        notify("Animated SVG copied — paste it into the note");
+      } catch {
+        const copied = await copyText(plain);
+        if (!copied) throw new Error("Could not copy the SVG");
+        notify("SVG Markdown copied — paste it into the note");
+      }
+    } catch (err) {
+      notify(err.message || "Could not copy the SVG");
     }
   }
 
@@ -5866,10 +5939,10 @@ export function mountCanvas(opts = {}) {
     const target = firstSelected() || state.style;
     el.styles.querySelectorAll("[data-style]").forEach((group) => {
       const visible = groups.has(group.dataset.style);
-      /* Flow only means something for dotted connectors, so the row appears
-         exactly when the Line control is on Dotted. */
+      /* Flow only means something for dashed or dotted strokes, so the row
+         appears exactly when the Line control is on Dashed or Dotted. */
       group.hidden = group.dataset.style === "flow"
-        ? !visible || target.strokeStyle !== "dotted"
+        ? !visible || !FLOW_STROKES.has(target.strokeStyle)
         : !visible;
     });
     /* A dragged card is measured again after every change, so it stays
@@ -6095,6 +6168,7 @@ export function mountCanvas(opts = {}) {
     el.exportSave.addEventListener("click", saveExport);
     el.exportSaveSvg.addEventListener("click", saveExportSvg);
     el.exportCopy.addEventListener("click", copyExportImage);
+    el.exportCopySvg.addEventListener("click", copyExportSvg);
     el.exportDownload.addEventListener("click", downloadExport);
     el.exportDownloadSvg.addEventListener("click", downloadExportSvg);
     el.exportInsert.addEventListener("click", insertExport);
