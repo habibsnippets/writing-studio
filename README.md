@@ -270,7 +270,7 @@ Open the **Draw** tab above the editor. The canvas is built for technical sketch
 - Fills support solid, hachure, and cross-hatch styles.
 - Typography options include Virgil (the hand-drawn font), Sans, Mono, and Serif.
 - **Export area** crops a region; **Save to post** inserts the PNG into the active article.
-- The **Laser pointer** turns the cursor into a glowing teaching pointer. Its trail fades after a moment, and it never changes, saves, or exports the diagram.
+- The **Laser pointer** turns the cursor into a glowing teaching pointer while you hold the mouse button. Releasing stops the pointer and its trail fades away, and it never changes, saves, or exports the diagram.
 - Editable canvas scenes are kept in your browser's local storage per post, so the scene is not written into the Markdown file.
 
 Canvas shortcuts:
