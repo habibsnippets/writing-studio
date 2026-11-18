@@ -930,8 +930,7 @@ export function mountCanvas(opts = {}) {
     history: [],
     historyIndex: -1,
     saveTimer: null,
-    dpr: 1,
-    laser: { points: [], active: false, pressed: false, pointer: null, raf: 0, dpr: 1 },
+    dpr: 1,      laser: { points: [], active: false, pressed: false, stroke: 0, pointer: null, raf: 0, dpr: 1 },
   };
 
   const keyFor = (slug) => `${STORE_PREFIX}${slug || "scratch"}`;
@@ -2365,6 +2364,8 @@ export function mountCanvas(opts = {}) {
     for (let i = 1; i < live.points.length; i++) {
       const a = live.points[i - 1];
       const b = live.points[i];
+      /* Never join a new press to a trail left by an earlier one. */
+      if (a.stroke !== b.stroke) continue;
       const fade = clamp(1 - (now - b.t) / LASER_LIFETIME, 0, 1);
       if (fade <= 0) continue;
       const ax = sx(a.x);
@@ -2432,7 +2433,7 @@ export function mountCanvas(opts = {}) {
     const last = live.points[live.points.length - 1];
     const step = LASER_MIN_STEP / state.view.zoom;
     if (!last || Math.hypot(x - last.x, y - last.y) >= step) {
-      live.points.push({ x, y, t: now });
+      live.points.push({ x, y, t: now, stroke: live.stroke });
       if (live.points.length > 300) live.points.shift();
     }
     live.active = true;
@@ -4930,6 +4931,7 @@ export function mountCanvas(opts = {}) {
 
     if (state.tool === "laser") {
       state.laser.pressed = true;
+      state.laser.stroke += 1;
       state.action = { kind: "laser" };
       addLaserPoint(p.x, p.y, p.px, p.py);
       return;
