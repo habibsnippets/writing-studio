@@ -16,6 +16,9 @@ import { kvGet, kvSet, kvRemove, putImageBlob, getImageBlob } from "./store.js";
 
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 4;
+/* One full dotted-dash cycle. Kept slow enough to read as flow direction
+   rather than as a loading spinner. */
+const FLOW_PERIOD = 1200;
 const GRID = 24;
 const HANDLE = 8;
 /* Eraser brush radius in screen pixels; scaled by zoom when hit-testing. */
@@ -99,8 +102,8 @@ const STYLE_GROUPS = {
   rect: ["stroke", "fill", "filltype", "width", "line", "edges", "sketch", "opacity"],
   diamond: ["stroke", "fill", "filltype", "width", "line", "edges", "sketch", "opacity"],
   ellipse: ["stroke", "fill", "filltype", "width", "line", "edges", "sketch", "opacity"],
-  line: ["stroke", "width", "line", "path", "start", "end", "opacity"],
-  arrow: ["stroke", "width", "line", "path", "start", "end", "opacity"],
+  line: ["stroke", "width", "line", "flow", "path", "start", "end", "opacity"],
+  arrow: ["stroke", "width", "line", "flow", "path", "start", "end", "opacity"],
   pen: ["stroke", "width", "opacity"],
   highlight: ["stroke", "width", "opacity"],
   text: ["stroke", "font", "opacity"],
@@ -248,6 +251,20 @@ function quadraticPoints(a, control, b, count = 18) {
 function pathStyleOf(item) {
   if (item && PATH_STYLES.includes(item.pathStyle)) return item.pathStyle;
   return item?.curve ? "curved" : "sharp";
+}
+
+/* A dotted connector flows unless the writer explicitly turned Flow off.
+   Missing `flow` is the default, so older dotted drawings animate too. */
+function isFlowAnimated(item) {
+  return !!item
+    && (item.type === "line" || item.type === "arrow")
+    && item.strokeStyle === "dotted"
+    && item.flow !== false;
+}
+
+function flowDashPeriod(item) {
+  const sw = Math.max(1, item.strokeWidth);
+  return 0.5 + sw * 2.4 + 3;
 }
 
 /* Which end marks a connector carries. Stored per element; old scenes
@@ -764,6 +781,7 @@ function blankElement(type, x, y, w = 0, h = 0, style = {}) {
         : defaultEnd;
     el.startBinding = null;
     el.endBinding = null;
+    el.flow = style.flow !== false;
   }
   if (type === "pen" || type === "highlight") {
     el.points = [{ x: 0, y: 0 }];
@@ -785,6 +803,10 @@ export function mountCanvas(opts = {}) {
      forces the whole diagram to repaint. */
   const laserCanvas = $("drawLaser");
   const laserCtx = laserCanvas ? laserCanvas.getContext("2d") : null;
+  /* Dotted flow arrows live on their own transparent layer, like the laser,
+     so only a few moving paths repaint on each animation frame. */
+  const flowCanvas = $("drawFlow");
+  const flowCtx = flowCanvas ? flowCanvas.getContext("2d") : null;
 
   /* Where the style panel was left, and whether it is folded down to its
      header. Kept per browser alongside the toolbar preference. */
@@ -809,6 +831,7 @@ export function mountCanvas(opts = {}) {
     fillStyles: $("fillStyles"),
     strokeWidths: $("strokeWidths"),
     strokeStyles: $("strokeStyles"),
+    flowToggle: $("flowToggle"),
     pathStyles: $("pathStyles"),
     startHeads: $("startHeads"),
     endHeads: $("endHeads"),
@@ -832,6 +855,8 @@ export function mountCanvas(opts = {}) {
     exportSave: $("exportSave"),
     exportCopy: $("exportCopy"),
     exportDownload: $("exportDownload"),
+    exportSaveSvg: $("exportSaveSvg"),
+    exportDownloadSvg: $("exportDownloadSvg"),
     exportInsert: $("exportInsert"),
     exportRetake: $("exportRetake"),
     exportCancel: $("exportCancel"),
@@ -901,6 +926,7 @@ export function mountCanvas(opts = {}) {
       endArrowheadTouched: false,
       strokeWidth: 2,
       strokeStyle: "solid",
+      flow: true,
       opacity: 1,
       roughness: 1,
       roundness: 0,
@@ -930,7 +956,9 @@ export function mountCanvas(opts = {}) {
     history: [],
     historyIndex: -1,
     saveTimer: null,
-    dpr: 1,      laser: { points: [], active: false, pressed: false, stroke: 0, pointer: null, raf: 0, dpr: 1 },
+    dpr: 1,
+    flow: { raf: 0, dpr: 1 },
+    laser: { points: [], active: false, pressed: false, stroke: 0, pointer: null, raf: 0, dpr: 1 },
   };
 
   const keyFor = (slug) => `${STORE_PREFIX}${slug || "scratch"}`;
@@ -2308,6 +2336,13 @@ export function mountCanvas(opts = {}) {
       }
       state.laser.dpr = dpr;
     }
+    if (flowCanvas) {
+      if (flowCanvas.width !== pw || flowCanvas.height !== ph) {
+        flowCanvas.width = pw;
+        flowCanvas.height = ph;
+      }
+      state.flow.dpr = dpr;
+    }
     state.dpr = dpr;
     render();
 
@@ -2461,6 +2496,68 @@ export function mountCanvas(opts = {}) {
     drawLaser();
   }
 
+  /* --- dotted flow ----------------------------------------- */
+
+  function hasFlowItems() {
+    return state.elements.some(isFlowAnimated);
+  }
+
+  function flowActive() {
+    return !!flowCtx
+      && state.isOpen
+      && !state.exportMode
+      && document.visibilityState !== "hidden"
+      && hasFlowItems();
+  }
+
+  /* Only the dotted strokes are painted here. Their arrowheads stay on the
+     main canvas, so every frame touches a handful of paths, not the scene. */
+  function drawFlow(now = performance.now()) {
+    if (!flowCtx) return;
+    const dpr = state.flow.dpr || state.dpr || 1;
+    const w = flowCanvas.width / dpr;
+    const h = flowCanvas.height / dpr;
+    flowCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    flowCtx.clearRect(0, 0, w, h);
+    if (!flowActive()) return;
+
+    const z = state.view.zoom;
+    const cycle = (now % FLOW_PERIOD) / FLOW_PERIOD;
+    flowCtx.save();
+    flowCtx.translate(-state.view.x * z, -state.view.y * z);
+    flowCtx.scale(z, z);
+    for (const item of state.elements) {
+      if (!isFlowAnimated(item)) continue;
+      drawElement(flowCtx, item, {
+        strokeOnly: true,
+        phase: -cycle * flowDashPeriod(item),
+      });
+    }
+    flowCtx.restore();
+  }
+
+  function flowFrame(now) {
+    state.flow.raf = 0;
+    drawFlow(now);
+    if (flowActive()) state.flow.raf = requestAnimationFrame(flowFrame);
+  }
+
+  function syncFlowLoop() {
+    if (!flowActive()) {
+      if (state.flow.raf) cancelAnimationFrame(state.flow.raf);
+      state.flow.raf = 0;
+      drawFlow();
+      return;
+    }
+    if (!state.flow.raf) state.flow.raf = requestAnimationFrame(flowFrame);
+  }
+
+  function stopFlowLoop() {
+    if (state.flow.raf) cancelAnimationFrame(state.flow.raf);
+    state.flow.raf = 0;
+    drawFlow();
+  }
+
   /* --- drawing primitives ---------------------------------- */
 
   function traceBox(g, item) {
@@ -2485,11 +2582,12 @@ export function mountCanvas(opts = {}) {
     }
   }
 
-  function applyStroke(g, item) {
+  function applyStroke(g, item, phase = 0) {
     g.strokeStyle = item.stroke;
     g.lineWidth = Math.max(0.5, item.strokeWidth);
     g.lineJoin = "round";
     g.lineCap = "round";
+    g.lineDashOffset = phase;
     const sw = Math.max(1, item.strokeWidth);
     if (item.strokeStyle === "dashed") g.setLineDash([sw * 4 + 4, sw * 3 + 3]);
     else if (item.strokeStyle === "dotted") g.setLineDash([0.5, sw * 2.4 + 3]);
@@ -2538,13 +2636,13 @@ export function mountCanvas(opts = {}) {
     return pts;
   }
 
-  function roughStroke(g, item, pts, closed) {
+  function roughStroke(g, item, pts, closed, phase = 0) {
     const rand = mulberry32((item.seed || 1) >>> 0);
     const amp = item.roughness > 1 ? 1.9 : 1.2;
     const passes = item.roughness > 1 ? 3 : 2;
     const list = closed ? [...pts, pts[0]] : pts;
     g.save();
-    applyStroke(g, item);
+    applyStroke(g, item, phase);
     for (let pass = 0; pass < passes; pass++) {
       g.beginPath();
       for (let i = 0; i < list.length - 1; i++) {
@@ -2711,29 +2809,34 @@ export function mountCanvas(opts = {}) {
     g.stroke();
   }
 
-  function drawLinear(g, item) {
+  function drawLinear(g, item, { skipStroke = false, strokeOnly = false, phase = 0 } = {}) {
     const pts = absPoints(item);
     if (pts.length < 2) return;
     const style = pathStyleOf(item);
     const path = visualPoints(item);
     if (path.length < 2) return;
 
-    if (item.roughness > 0) {
-      roughStroke(
-        g, item,
-        style === "elbow" ? roundedPolylinePoints(path, ELBOW_CORNER) : path,
-        false
-      );
-    } else {
-      applyStroke(g, item);
-      if (style === "elbow") traceRoundedPolyline(g, path, ELBOW_CORNER);
-      else {
-        g.beginPath();
-        g.moveTo(path[0].x, path[0].y);
-        for (let i = 1; i < path.length; i++) g.lineTo(path[i].x, path[i].y);
+    if (!skipStroke) {
+      if (item.roughness > 0) {
+        roughStroke(
+          g, item,
+          style === "elbow" ? roundedPolylinePoints(path, ELBOW_CORNER) : path,
+          false,
+          phase
+        );
+      } else {
+        applyStroke(g, item, phase);
+        if (style === "elbow") traceRoundedPolyline(g, path, ELBOW_CORNER);
+        else {
+          g.beginPath();
+          g.moveTo(path[0].x, path[0].y);
+          for (let i = 1; i < path.length; i++) g.lineTo(path[i].x, path[i].y);
+        }
+        g.stroke();
       }
-      g.stroke();
     }
+
+    if (strokeOnly) return;
 
     /* Both ends can carry a mark, and the head follows the routed path's
        tangent rather than the chord of the element's anchor points. */
@@ -2851,14 +2954,14 @@ export function mountCanvas(opts = {}) {
     g.drawImage(img, item.x, item.y, item.w, item.h);
   }
 
-  function drawElement(g, item) {
+  function drawElement(g, item, opts = {}) {
     g.save();
     g.globalAlpha = clamp(item.opacity ?? 1, 0, 1);
     if (item.type === "text") drawText(g, item);
     else if (item.type === "image") drawImageElement(g, item);
     else if (item.type === "pen") drawPen(g, item);
     else if (item.type === "highlight") drawHighlight(g, item);
-    else if (item.type === "line" || item.type === "arrow") drawLinear(g, item);
+    else if (item.type === "line" || item.type === "arrow") drawLinear(g, item, opts);
     else drawBox(g, item);
     g.restore();
   }
@@ -3022,9 +3125,10 @@ export function mountCanvas(opts = {}) {
     ctx.save();
     ctx.translate(-state.view.x * z, -state.view.y * z);
     ctx.scale(z, z);
+    const splitFlow = !!flowCtx && !state.exportMode;
     for (const item of state.elements) {
       if (item.id === state.editingId) continue;
-      drawElement(ctx, item);
+      drawElement(ctx, item, { skipStroke: splitFlow && isFlowAnimated(item) });
     }
     if (state.draft) drawElement(ctx, state.draft);
     ctx.restore();
@@ -3034,6 +3138,8 @@ export function mountCanvas(opts = {}) {
     drawMarquee();
     drawExportOverlay();
     drawAiSelectOverlay();
+    drawFlow();
+    syncFlowLoop();
     drawLaser();
   }
 
@@ -4112,7 +4218,7 @@ export function mountCanvas(opts = {}) {
   const EXPORT_MAX_PIXELS = 24_000_000;
   const EXPORT_MAX_EDGE = 8192;
 
-  function renderCrop(rect, scale = EXPORT_MIN_SCALE) {
+  function renderCrop(rect, scale = EXPORT_MIN_SCALE, opts = {}) {
     const area = Math.max(1, rect.w * rect.h);
     let s = scale;
     if (area * s * s > EXPORT_MAX_PIXELS) s = Math.sqrt(EXPORT_MAX_PIXELS / area);
@@ -4126,8 +4232,16 @@ export function mountCanvas(opts = {}) {
     g.imageSmoothingEnabled = true;
     g.imageSmoothingQuality = "high";
     g.setTransform(s, 0, 0, s, -rect.x * s, -rect.y * s);
-    for (const item of state.elements) drawElement(g, item);
+    for (const item of state.elements) {
+      drawElement(g, item, {
+        skipStroke: !!opts.skipFlow && isFlowAnimated(item),
+      });
+    }
     return out;
+  }
+
+  function rectHasFlow(rect) {
+    return state.elements.some((item) => isFlowAnimated(item) && rectsOverlap(boundsOf(item), rect));
   }
 
   /* How many output pixels a world unit deserves. A fixed 2x was less detail
@@ -4164,6 +4278,64 @@ export function mountCanvas(opts = {}) {
           else reject(new Error("Could not render the PNG"));
         }, "image/png");
       });
+    });
+  }
+
+  function svgPathData(item, rect) {
+    const style = pathStyleOf(item);
+    const pts = style === "elbow"
+      ? roundedPolylinePoints(visualPoints(item), ELBOW_CORNER)
+      : visualPoints(item);
+    if (pts.length < 2) return "";
+    /* Coordinates are in the crop's world box, not screen pixels. */
+    const fx = (p) => Math.round((p.x - rect.x) * 100) / 100;
+    const fy = (p) => Math.round((p.y - rect.y) * 100) / 100;
+    let d = `M${fx(pts[0])} ${fy(pts[0])}`;
+    for (let i = 1; i < pts.length; i++) d += ` L${fx(pts[i])} ${fy(pts[i])}`;
+    return d;
+  }
+
+  function flowSvgMarkup(rect, imageHref) {
+    const items = state.elements.filter((item) =>
+      isFlowAnimated(item) && rectsOverlap(boundsOf(item), rect)
+    );
+    const styles = [];
+    const paths = [];
+    items.forEach((item, index) => {
+      const d = svgPathData(item, rect);
+      if (!d) return;
+      const period = flowDashPeriod(item);
+      const keyframes = `flow${index}`;
+      styles.push(`@keyframes ${keyframes}{to{stroke-dashoffset:-${period.toFixed(2)}}}`);
+      const gap = Math.max(1, item.strokeWidth) * 2.4 + 3;
+      paths.push(
+        `<path class="flow-line" d="${d}" fill="none" stroke="${escapeHtml(item.stroke || "#1e1e1e")}" ` +
+        `stroke-width="${Math.max(0.5, item.strokeWidth)}" stroke-linecap="round" ` +
+        `stroke-linejoin="round" stroke-dasharray="0.5 ${gap}" opacity="${clamp(item.opacity ?? 1, 0, 1)}" ` +
+        `style="animation:${keyframes} ${FLOW_PERIOD}ms linear infinite"/>`
+      );
+    });
+
+    const w = Math.max(1, rect.w);
+    const h = Math.max(1, rect.h);
+    return `<?xml version="1.0" encoding="UTF-8"?>\n` +
+      `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">\n` +
+      `<title>Animated flow diagram</title>\n` +
+      `<style>${styles.join("\n")}\n` +
+      `.flow-line{animation-timing-function:linear;animation-iteration-count:infinite}\n` +
+      `@media (prefers-reduced-motion:reduce){.flow-line{animation:none !important}}\n` +
+      `</style>\n` +
+      `<image href="${escapeHtml(imageHref)}" x="0" y="0" width="${w}" height="${h}"/>\n` +
+      `${paths.join("\n")}\n` +
+      `</svg>\n`;
+  }
+
+  function flowSvgBlob() {
+    const rect = state.exportRect;
+    if (!rect) return Promise.reject(new Error("Select an area first"));
+    return Promise.all([ensureExportFonts(), ensureImages()]).then(() => {
+      const png = renderCrop(rect, exportScaleFor(rect), { skipFlow: true }).toDataURL("image/png");
+      return new Blob([flowSvgMarkup(rect, png)], { type: "image/svg+xml" });
     });
   }
 
@@ -4248,10 +4420,30 @@ export function mountCanvas(opts = {}) {
     el.exportSnippet.textContent = state.exportMarkdown || "Save to post to get the markdown path.";
     el.exportSave.disabled = false;
     el.exportSave.textContent = "Save to post";
+    const animated = rectHasFlow(r);
+    el.exportSaveSvg.hidden = !animated || el.exportSave.hidden;
+    el.exportSaveSvg.disabled = !animated;
+    el.exportDownloadSvg.hidden = !animated;
+    el.exportDownloadSvg.disabled = !animated;
     el.exportInsert.hidden = !state.exportMarkdown;
     el.exportInsert.disabled = !state.exportMarkdown;
     el.exportPanel.hidden = false;
     updateHint();
+  }
+
+  async function uploadExportBlob(blob, name, slug, type) {
+    if (typeof opts.uploadImage === "function") return opts.uploadImage(blob, name);
+    const res = await fetch(`/api/upload?slug=${encodeURIComponent(slug)}`, {
+      method: "POST",
+      headers: {
+        "content-type": blob.type || type,
+        "x-filename": encodeURIComponent(name),
+      },
+      body: blob,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Upload failed");
+    return data;
   }
 
   async function saveExport() {
@@ -4273,21 +4465,7 @@ export function mountCanvas(opts = {}) {
       const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
       const name = `diagram-${stamp}.png`;
 
-      let data;
-      if (typeof opts.uploadImage === "function") {
-        data = await opts.uploadImage(blob, name);
-      } else {
-        const res = await fetch(`/api/upload?slug=${encodeURIComponent(slug)}`, {
-          method: "POST",
-          headers: {
-            "content-type": "image/png",
-            "x-filename": encodeURIComponent(name),
-          },
-          body: blob,
-        });
-        data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || "Upload failed");
-      }
+      const data = await uploadExportBlob(blob, name, slug, "image/png");
 
       const markdown = `![diagram](${data.path})`;
       state.exportMarkdown = markdown;
@@ -4303,6 +4481,41 @@ export function mountCanvas(opts = {}) {
     } finally {
       el.exportSave.disabled = false;
       el.exportSave.textContent = "Save to post";
+    }
+  }
+
+  async function saveExportSvg() {
+    if (!state.exportRect) return;
+    el.exportSaveSvg.disabled = true;
+    el.exportSaveSvg.textContent = "Saving…";
+    try {
+      let slug;
+      if (typeof opts.ensureSlug === "function") slug = await opts.ensureSlug();
+      else slug = opts.getSlug?.() || null;
+      if (!slug) {
+        notify("Add a title first — then the diagram can be saved next to the post");
+        return;
+      }
+
+      const blob = await flowSvgBlob();
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+      const data = await uploadExportBlob(blob, `diagram-${stamp}.svg`, slug, "image/svg+xml");
+      const markdown = `![diagram](${data.path})`;
+      state.exportMarkdown = markdown;
+      el.exportSnippet.textContent = markdown;
+      el.exportTitle.textContent = `Selection · ${Math.round(state.exportRect.w)} × ${Math.round(state.exportRect.h)} · animated SVG saved`;
+      el.exportInsert.hidden = false;
+      el.exportInsert.disabled = false;
+
+      const copied = await copyText(markdown);
+      notify(copied ? "Animated SVG saved · markdown copied" : "Animated SVG saved · copy the markdown from the panel");
+    } catch (err) {
+      notify(err.message || "Could not save the animated SVG");
+    } finally {
+      el.exportSaveSvg.disabled = false;
+      el.exportSaveSvg.textContent = "Save SVG";
     }
   }
 
@@ -4333,6 +4546,23 @@ export function mountCanvas(opts = {}) {
       notify("PNG downloaded");
     } catch (err) {
       notify(err.message || "Could not download the image");
+    }
+  }
+
+  async function downloadExportSvg() {
+    try {
+      const blob = await flowSvgBlob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "diagram.svg";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      notify("Animated SVG downloaded");
+    } catch (err) {
+      notify(err.message || "Could not download the animated SVG");
     }
   }
 
@@ -5633,8 +5863,14 @@ export function mountCanvas(opts = {}) {
     }
     el.styles.hidden = groups.size === 0;
     if (label && el.stylePanelTitle) el.stylePanelTitle.textContent = label;
+    const target = firstSelected() || state.style;
     el.styles.querySelectorAll("[data-style]").forEach((group) => {
-      group.hidden = !groups.has(group.dataset.style);
+      const visible = groups.has(group.dataset.style);
+      /* Flow only means something for dotted connectors, so the row appears
+         exactly when the Line control is on Dotted. */
+      group.hidden = group.dataset.style === "flow"
+        ? !visible || target.strokeStyle !== "dotted"
+        : !visible;
     });
     /* A dragged card is measured again after every change, so it stays
        inside the canvas when a taller tool is picked or the window is
@@ -5670,6 +5906,11 @@ export function mountCanvas(opts = {}) {
     setActive(el.fillStyles, "fill", fillStyle);
     setActive(el.strokeWidths, "width", s.strokeWidth);
     setActive(el.strokeStyles, "stroke", s.strokeStyle || "solid");
+    if (el.flowToggle) {
+      const flowOn = s.flow !== false;
+      el.flowToggle.classList.toggle("is-active", flowOn);
+      el.flowToggle.setAttribute("aria-pressed", String(flowOn));
+    }
     setActive(el.pathStyles, "path", pathStyleOf(s));
     setActive(el.startHeads, "head", arrowheadOf(s, "start"));
     setActive(el.endHeads, "head", arrowheadOf(s, "end"));
@@ -5698,6 +5939,7 @@ export function mountCanvas(opts = {}) {
       if ("fillStyle" in patch) item.fillStyle = patch.fillStyle;
       if ("strokeWidth" in patch) item.strokeWidth = patch.strokeWidth;
       if ("strokeStyle" in patch) item.strokeStyle = patch.strokeStyle;
+      if ("flow" in patch) item.flow = patch.flow;
       if ("pathStyle" in patch) {
         item.pathStyle = patch.pathStyle;
         item.curve = patch.pathStyle === "curved";
@@ -5776,6 +6018,10 @@ export function mountCanvas(opts = {}) {
     el.strokeStyles.querySelectorAll("button").forEach((b) => {
       b.addEventListener("click", () => applyStyle({ strokeStyle: b.dataset.stroke }));
     });
+    el.flowToggle?.addEventListener("click", () => {
+      const current = (firstSelected() || state.style).flow !== false;
+      applyStyle({ flow: !current });
+    });
     el.pathStyles.querySelectorAll("button").forEach((b) => {
       b.addEventListener("click", () => applyStyle({ pathStyle: b.dataset.path }));
     });
@@ -5847,12 +6093,19 @@ export function mountCanvas(opts = {}) {
     el.zoomFit.addEventListener("click", fitView);
 
     el.exportSave.addEventListener("click", saveExport);
+    el.exportSaveSvg.addEventListener("click", saveExportSvg);
     el.exportCopy.addEventListener("click", copyExportImage);
     el.exportDownload.addEventListener("click", downloadExport);
+    el.exportDownloadSvg.addEventListener("click", downloadExportSvg);
     el.exportInsert.addEventListener("click", insertExport);
     el.exportRetake.addEventListener("click", retakeExport);
     el.exportCancel.addEventListener("click", cancelExport);
     window.addEventListener("themechange", () => render());
+    document.addEventListener("visibilitychange", () => {
+      if (!state.isOpen) return;
+      if (document.visibilityState === "visible") render();
+      else stopFlowLoop();
+    });
 
     el.imageTrigger.addEventListener("click", async () => {
       if (!state.isOpen) return;
@@ -6070,6 +6323,7 @@ export function mountCanvas(opts = {}) {
     clearLaser();
     flushScene();
     state.isOpen = false;
+    stopFlowLoop();
     state.space = false;
     state.action = null;
     state.draft = null;

@@ -269,7 +269,8 @@ Open the **Draw** tab above the editor. The canvas is built for technical sketch
 - **Edges** can be sharp or rounded; rounded corners survive hand-drawn strokes, fills, and PNG export.
 - Fills support solid, hachure, and cross-hatch styles.
 - Typography options include Virgil (the hand-drawn font), Sans, Mono, and Serif.
-- **Export area** crops a region; **Save to post** inserts the PNG into the active article.
+- **Dotted connectors animate by default**: the dots drift toward the arrow tip at a fixed, medium pace that is meant for reading, not decoration. Select a dotted connector to turn **Animate** off and keep it still. Only dotted connectors animate; solid and dashed lines stay static.
+- **Export area** crops a region; **Save to post** inserts the PNG into the active article. If the selection contains an animated dotted connector, **Save SVG** and **Download SVG** also appear. The SVG keeps the high-resolution raster background and adds a vector dotted path animated with CSS, so it stays animated in Markdown posts and on GitHub Pages. Static PNG export is unchanged. Animated SVGs stop animating when the reader prefers reduced motion.
 - The **Laser pointer** turns the cursor into a glowing teaching pointer while you hold the mouse button. Releasing stops the pointer and its trail fades away, and it never changes, saves, or exports the diagram.
 - Editable canvas scenes are kept in your browser's local storage per post, so the scene is not written into the Markdown file.
 
@@ -621,7 +622,7 @@ Node HTTP server (server.mjs)
 
 - Markdown is rendered with `marked`; math is rendered at build time with KaTeX.
 - PDF pages are rendered in the browser with PDF.js and kept on the canvas.
-- The diagram canvas is client-side; exported PNGs are written into the post's asset folder.
+- The diagram canvas is client-side; exported PNGs and animated SVGs are written into the post's asset folder.
 - The connected-site scanner opens the repository read-only first and writes only inside the sections you confirm.
 - Removal is archive-first: the local copy is written before the Pages source is deleted.
 - The open HTML posts are previewed through a read-only iframe; the studio never rewrites them.

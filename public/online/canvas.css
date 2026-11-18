@@ -496,7 +496,7 @@
 
 /* The laser trail is a separate layer: it fades without repainting the
    diagram, and it is never part of an export. */
-#drawLaser {
+#drawLaser, #drawFlow {
   position: absolute;
   inset: 0;
   display: block;

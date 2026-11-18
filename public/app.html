@@ -357,6 +357,13 @@
               </div>
             </div>
 
+            <div class="style-group" data-style="flow">
+              <span class="style-label">Flow</span>
+              <div class="seg">
+                <button id="flowToggle" type="button" title="Animate the dots toward the arrow tip" aria-pressed="true">Animate</button>
+              </div>
+            </div>
+
             <div class="style-group" data-style="path">
               <span class="style-label">Path</span>
               <div class="seg" id="pathStyles">
@@ -487,6 +494,7 @@
           </div>
 
             <canvas id="drawCanvas" tabindex="0" aria-label="Diagram drawing canvas"></canvas>
+            <canvas id="drawFlow" class="draw-flow" aria-hidden="true"></canvas>
             <canvas id="drawLaser" class="draw-laser" aria-hidden="true"></canvas>
 
             <div class="draw-empty" id="drawEmpty">
@@ -538,8 +546,10 @@
               </div>
               <div class="export-actions">
                 <button class="btn btn-primary" id="exportSave" type="button">Save to post</button>
+                <button class="btn" id="exportSaveSvg" type="button" title="Save an animated SVG for Markdown and GitHub Pages" hidden>Save SVG</button>
                 <button class="btn" id="exportCopy" type="button">Copy image</button>
                 <button class="btn" id="exportDownload" type="button">Download</button>
+                <button class="btn" id="exportDownloadSvg" type="button" title="Download an animated SVG for Markdown and GitHub Pages" hidden>Download SVG</button>
                 <button class="btn" id="exportInsert" type="button" hidden>Insert</button>
                 <button class="linkish" id="exportRetake" type="button">Retake</button>
                 <button class="linkish" id="exportCancel" type="button">Cancel</button>
