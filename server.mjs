@@ -67,6 +67,7 @@ import {
 import { printBanner } from "./lib/banner.mjs";
 import {
   APP_DIR,
+  APP_VERSION,
   PUBLIC_DIR,
   CONTENT,
   POSTS_FILE,
@@ -356,7 +357,7 @@ async function api(req, res, url) {
      duplicate on another port, which the browser treats as a separate site
      with its own settings. */
   if (req.method === "GET" && route === "ping") {
-    return send(res, 200, { app: "writing-studio", dataDir: DATA_DIR });
+    return send(res, 200, { app: "writing-studio", version: APP_VERSION, dataDir: DATA_DIR });
   }
 
   if (req.method === "GET" && route === "workspace") {

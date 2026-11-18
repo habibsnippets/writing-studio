@@ -20,6 +20,10 @@ const GRID = 24;
 const HANDLE = 8;
 /* Eraser brush radius in screen pixels; scaled by zoom when hit-testing. */
 const ERASE_RADIUS = 10;
+/* The laser pointer trail cools off and disappears over this many ms. */
+const LASER_LIFETIME = 1600;
+/* Minimum screen distance between recorded trail points. */
+const LASER_MIN_STEP = 1.5;
 const STORE_PREFIX = "writing-studio:canvas:";
 const TOOLS_COLLAPSE_KEY = "writing-studio:draw-tools:collapsed";
 const STYLE_PANEL_KEY = "writing-studio:draw-tools:panel";
@@ -84,7 +88,7 @@ const TOOL_KEYS = {
   v: "select", h: "hand",
   r: "rect", d: "diamond", o: "ellipse",
   l: "line", a: "arrow", p: "pen", t: "text",
-  e: "eraser",
+  e: "eraser", k: "laser",
   x: "ai",
 };
 
@@ -777,6 +781,10 @@ export function mountCanvas(opts = {}) {
   const canvas = $("drawCanvas");
   const stage = $("drawStage");
   const ctx = canvas.getContext("2d");
+  /* The laser lives on its own transparent layer so a fading trail never
+     forces the whole diagram to repaint. */
+  const laserCanvas = $("drawLaser");
+  const laserCtx = laserCanvas ? laserCanvas.getContext("2d") : null;
 
   /* Where the style panel was left, and whether it is folded down to its
      header. Kept per browser alongside the toolbar preference. */
@@ -923,6 +931,7 @@ export function mountCanvas(opts = {}) {
     historyIndex: -1,
     saveTimer: null,
     dpr: 1,
+    laser: { points: [], active: false, pointer: null, raf: 0, dpr: 1 },
   };
 
   const keyFor = (slug) => `${STORE_PREFIX}${slug || "scratch"}`;
@@ -2293,6 +2302,13 @@ export function mountCanvas(opts = {}) {
       canvas.width = pw;
       canvas.height = ph;
     }
+    if (laserCanvas) {
+      if (laserCanvas.width !== pw || laserCanvas.height !== ph) {
+        laserCanvas.width = pw;
+        laserCanvas.height = ph;
+      }
+      state.laser.dpr = dpr;
+    }
     state.dpr = dpr;
     render();
 
@@ -2319,6 +2335,122 @@ export function mountCanvas(opts = {}) {
     const px = event.clientX - r.left;
     const py = event.clientY - r.top;
     return { px, py, x: wx(px), y: wy(py) };
+  }
+
+  /* --- laser pointer --------------------------------------- */
+
+  /* Each trail point cools off on its own clock, so the line fades from
+     the tail while the newest part stays bright. */
+  function drawLaser(now = performance.now()) {
+    if (!laserCtx) return;
+    const live = state.laser;
+    const dpr = live.dpr || state.dpr || 1;
+    const w = laserCanvas.width / dpr;
+    const h = laserCanvas.height / dpr;
+    if (!w || !h) return;
+
+    laserCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    laserCtx.clearRect(0, 0, w, h);
+    if (live.points.length) {
+      live.points = live.points.filter((p) => now - p.t <= LASER_LIFETIME);
+    }
+
+    laserCtx.save();
+    laserCtx.lineCap = "round";
+    laserCtx.lineJoin = "round";
+    for (let i = 1; i < live.points.length; i++) {
+      const a = live.points[i - 1];
+      const b = live.points[i];
+      const fade = clamp(1 - (now - b.t) / LASER_LIFETIME, 0, 1);
+      if (fade <= 0) continue;
+      const ax = sx(a.x);
+      const ay = sy(a.y);
+      const bx = sx(b.x);
+      const by = sy(b.y);
+      if (Math.hypot(bx - ax, by - ay) < 0.4) continue;
+
+      laserCtx.strokeStyle = `rgba(255, 45, 35, ${0.22 * fade})`;
+      laserCtx.lineWidth = 13 * (0.35 + 0.65 * fade);
+      laserCtx.beginPath();
+      laserCtx.moveTo(ax, ay);
+      laserCtx.lineTo(bx, by);
+      laserCtx.stroke();
+
+      laserCtx.strokeStyle = `rgba(255, 96, 78, ${0.95 * fade})`;
+      laserCtx.lineWidth = 2.6;
+      laserCtx.beginPath();
+      laserCtx.moveTo(ax, ay);
+      laserCtx.lineTo(bx, by);
+      laserCtx.stroke();
+    }
+
+    if (live.active && live.pointer && now - live.pointer.t >= LASER_LIFETIME) {
+      live.active = false;
+      live.pointer = null;
+    }
+    if (live.active && live.pointer) {
+      const px = live.pointer.px;
+      const py = live.pointer.py;
+      const fade = clamp(1 - (now - live.pointer.t) / LASER_LIFETIME, 0, 1);
+      const halo = laserCtx.createRadialGradient(px, py, 0, px, py, 17);
+      halo.addColorStop(0, `rgba(255, 255, 255, ${0.95 * fade})`);
+      halo.addColorStop(0.16, `rgba(255, 96, 78, ${0.92 * fade})`);
+      halo.addColorStop(0.5, `rgba(255, 45, 35, ${0.32 * fade})`);
+      halo.addColorStop(1, "rgba(255, 45, 35, 0)");
+      laserCtx.fillStyle = halo;
+      laserCtx.beginPath();
+      laserCtx.arc(px, py, 17, 0, Math.PI * 2);
+      laserCtx.fill();
+      laserCtx.fillStyle = `rgba(255, 255, 255, ${fade})`;
+      laserCtx.beginPath();
+      laserCtx.arc(px, py, 2.3, 0, Math.PI * 2);
+      laserCtx.fill();
+    }
+    laserCtx.restore();
+  }
+
+  function laserFrame(now) {
+    state.laser.raf = 0;
+    drawLaser(now);
+    if (state.laser.points.length || state.laser.active) startLaserLoop();
+  }
+
+  function startLaserLoop() {
+    if (!laserCtx || state.laser.raf) return;
+    state.laser.raf = requestAnimationFrame(laserFrame);
+  }
+
+  function addLaserPoint(x, y, px, py) {
+    const live = state.laser;
+    const now = performance.now();
+    const last = live.points[live.points.length - 1];
+    const step = LASER_MIN_STEP / state.view.zoom;
+    if (!last || Math.hypot(x - last.x, y - last.y) >= step) {
+      live.points.push({ x, y, t: now });
+      if (live.points.length > 300) live.points.shift();
+    }
+    live.active = true;
+    live.pointer = { px, py, t: now };
+    drawLaser(now);
+    startLaserLoop();
+  }
+
+  function hideLaserPointer() {
+    const live = state.laser;
+    live.active = false;
+    live.pointer = null;
+    drawLaser();
+    if (live.points.length) startLaserLoop();
+  }
+
+  function clearLaser() {
+    const live = state.laser;
+    live.points = [];
+    live.active = false;
+    live.pointer = null;
+    if (live.raf) cancelAnimationFrame(live.raf);
+    live.raf = 0;
+    drawLaser();
   }
 
   /* --- drawing primitives ---------------------------------- */
@@ -2894,6 +3026,7 @@ export function mountCanvas(opts = {}) {
     drawMarquee();
     drawExportOverlay();
     drawAiSelectOverlay();
+    drawLaser();
   }
 
   /* --- chrome ---------------------------------------------- */
@@ -2914,7 +3047,7 @@ export function mountCanvas(opts = {}) {
   }
 
   function updateHint() {
-    let text = "Drag to draw · Drop or paste an image or PDF · Space to pan · V R D O L A P T E ⇧H X pick a tool";
+    let text = "Drag to draw · Drop or paste an image or PDF · Space to pan · V R D O L A P K T E ⇧H X pick a tool";
     if (state.pending) {
       text = "Click to place the far end · drop it on a shape to connect · Esc to cancel";
     } else if (state.tool === "ai") {
@@ -2933,6 +3066,8 @@ export function mountCanvas(opts = {}) {
       text = "Drag over the page to highlight in a straight line (hold Alt for freehand) · pick a colour above · V to select";
     } else if (state.tool === "arrow" || state.tool === "line") {
       text = "Drag between shapes · ends snap to edges · Path \"elbow\" for right-angle flowcharts · Shift locks 45°";
+    } else if (state.tool === "laser") {
+      text = "Move over the canvas to point · the trail fades in a moment · V to select";
     } else if (state.tool === "hand") {
       text = "Drag to pan · scroll to move";
     } else if (state.selected.size) {
@@ -3244,6 +3379,10 @@ export function mountCanvas(opts = {}) {
       stage.style.cursor = "crosshair";
       return;
     }
+    if (state.tool === "laser") {
+      stage.style.cursor = "crosshair";
+      return;
+    }
     if (state.tool === "text") {
       stage.style.cursor = "text";
       return;
@@ -3279,9 +3418,10 @@ export function mountCanvas(opts = {}) {
   }
 
   function setTool(tool) {
-    if (!["select", "hand", "rect", "diamond", "ellipse", "line", "arrow", "pen", "highlight", "eraser", "text", "ai"].includes(tool)) return;
+    if (!["select", "hand", "rect", "diamond", "ellipse", "line", "arrow", "pen", "highlight", "eraser", "text", "laser", "ai"].includes(tool)) return;
     if (state.editingId) commitText();
     if (state.pending) cancelPendingDraw();
+    if (tool !== "laser") clearLaser();
     if (tool === "ai") {
       const aiCfg = typeof opts.getAiConfig === "function" ? opts.getAiConfig() : null;
       if (!aiCfg || !aiCfg.apiKey?.trim()) {
@@ -4741,6 +4881,7 @@ export function mountCanvas(opts = {}) {
     const wantsPan = event.button === 1 || state.space || state.tool === "hand";
     if (wantsPan) {
       event.preventDefault();
+      if (state.tool === "laser") hideLaserPointer();
       try { canvas.setPointerCapture(event.pointerId); } catch {}
       state.action = {
         kind: "pan",
@@ -4773,6 +4914,12 @@ export function mountCanvas(opts = {}) {
       };
       updateHint();
       render();
+      return;
+    }
+
+    if (state.tool === "laser") {
+      state.action = { kind: "laser" };
+      addLaserPoint(p.x, p.y, p.px, p.py);
       return;
     }
 
@@ -4876,6 +5023,11 @@ export function mountCanvas(opts = {}) {
     if (!state.isOpen) return;
     const p = pointerPos(event);
     state.lastPointer = p;
+
+    if (state.tool === "laser" && !state.exportMode && !state.space && state.action?.kind !== "pan") {
+      addLaserPoint(p.x, p.y, p.px, p.py);
+      return;
+    }
 
     if (state.pending) {
       const item = state.pending.item;
@@ -5044,6 +5196,8 @@ export function mountCanvas(opts = {}) {
     state.bindHover = null;
     state.bindAnchor = null;
     state.action = null;
+    state.laser.active = false;
+    state.laser.pointer = null;
     updateUI();
     updateCursor();
     render();
@@ -5078,7 +5232,7 @@ export function mountCanvas(opts = {}) {
   }
 
   function onDoubleClick(event) {
-    if (state.exportMode) return;
+    if (state.exportMode || state.tool === "laser") return;
     const p = pointerPos(event);
     const hit = hitElementAt(p.x, p.y);
     if (state.tool !== "select" && !hit) return;
@@ -5834,6 +5988,7 @@ export function mountCanvas(opts = {}) {
     canvas.addEventListener("wheel", onWheel, { passive: false });
     canvas.addEventListener("dblclick", onDoubleClick);
     canvas.addEventListener("pointerleave", () => {
+      if (state.tool === "laser") hideLaserPointer();
       if ((state.bindHover || state.bindAnchor) && !state.pending && state.action?.kind !== "draw") {
         state.bindHover = null;
         state.bindAnchor = null;
@@ -5901,6 +6056,7 @@ export function mountCanvas(opts = {}) {
   function close() {
     if (state.editingId) commitText();
     closePdfPanel({ focus: false });
+    clearLaser();
     flushScene();
     state.isOpen = false;
     state.space = false;

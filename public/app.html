@@ -65,7 +65,7 @@
     </div>
 
     <div class="rail-search">
-      <input id="search" type="search" placeholder="Filter notes, posts, pages" autocomplete="off" aria-label="Filter notes, posts and pages">
+      <input id="search" type="search" placeholder="Filter notes, posts, pages  ( / )" autocomplete="off" aria-label="Filter notes, posts and pages" title="Filter notes, posts and pages — press / to focus">
     </div>
 
     <div class="rail-list" id="list" role="list"></div>
@@ -102,6 +102,19 @@
           </svg>
           <span class="ai-status-indicator" id="aiStatusIndicator" title="AI not configured"></span>
         </button>
+        <div class="help-wrap">
+          <button class="btn btn-icon help-btn" id="helpBtn" type="button" aria-label="Keyboard shortcuts" aria-haspopup="dialog" aria-controls="shortcutsModal" title="Keyboard shortcuts (?)">
+            <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.6"/>
+              <path d="M9.6 9.3a2.6 2.6 0 1 1 4 2.2c-.8.6-1.5 1.1-1.5 2.2" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              <circle cx="12" cy="17" r="1" fill="currentColor"/>
+            </svg>
+          </button>
+          <div class="help-hint" id="helpHint" role="status" hidden>
+            <span>Press <kbd>?</kbd> any time to see every shortcut.</span>
+            <button class="help-hint-close" id="helpHintClose" type="button" aria-label="Dismiss hint">✕</button>
+          </div>
+        </div>
         <button class="btn is-on" id="toggleSplit" type="button" aria-pressed="true" aria-label="Hide preview" title="Hide preview">
           <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M1.5 8s2.4-4 6.5-4 6.5 4 6.5 4-2.4 4-6.5 4-6.5-4-6.5-4Z" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="8" r="1.8" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>
           Preview
@@ -114,6 +127,8 @@
             <a id="openPost" href="#" target="_blank" rel="noopener">Open live page ↗</a>
             <button id="pinBtn" type="button">Pin to top</button>
             <button id="unpublishBtn" type="button">Move back to drafts</button>
+            <hr>
+            <button id="shortcutsBtn" type="button">Keyboard shortcuts</button>
             <button id="deleteBtn" type="button" class="danger">Delete post…</button>
           </div>
         </div>
@@ -250,6 +265,9 @@
               </button>
               <button class="draw-tool" data-tool="highlight" type="button" title="Highlighter (Shift+H)" aria-label="Highlighter" aria-keyshortcuts="Shift+H">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h6l9.1-9.1a2.3 2.3 0 0 0-3.2-3.2L6.8 16.8 4 20Z"/><path d="m12.9 9.1 4.5 4.5"/></svg>
+              </button>
+              <button class="draw-tool" data-tool="laser" type="button" title="Laser pointer (K) — a fading pointer for teaching" aria-label="Laser pointer" aria-keyshortcuts="K">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6.5" cy="17.5" r="2.5"/><path d="M8.6 15.4 19.5 4.5"/><path d="M15.5 4.5h4v4"/></svg>
               </button>
               <button class="draw-tool" data-tool="eraser" type="button" title="Eraser (E)" aria-label="Eraser" aria-keyshortcuts="E">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7.6 19.4 9.9-9.9a2 2 0 0 0 0-2.8l-2.2-2.2a2 2 0 0 0-2.8 0l-9.9 9.9a2 2 0 0 0 0 2.8l2.2 2.2a2 2 0 0 0 2.8 0Z"/><path d="M5.2 20.6h15.3"/><path d="m9.4 9.4 5.2 5.2"/></svg>
@@ -469,13 +487,14 @@
           </div>
 
             <canvas id="drawCanvas" tabindex="0" aria-label="Diagram drawing canvas"></canvas>
+            <canvas id="drawLaser" class="draw-laser" aria-hidden="true"></canvas>
 
             <div class="draw-empty" id="drawEmpty">
               <strong>Draw the thing.</strong>
               <span>Pick a shape or the pen above, then drag on the canvas. Drop a screenshot or a PDF, or paste an image with ⌘/Ctrl + V, highlight the parts that matter, then export it straight into the post.</span>
             </div>
 
-            <div class="draw-hint" id="drawHint">Drag to draw · Drop or paste an image or PDF · Space to pan · V R D O L A P T E ⇧H X pick a tool</div>
+            <div class="draw-hint" id="drawHint">Drag to draw · Drop or paste an image or PDF · Space to pan · V R D O L A P K T E ⇧H X pick a tool</div>
 
             <textarea class="draw-text-editor" id="drawTextEditor" hidden spellcheck="true" aria-label="Diagram text"></textarea>
 
@@ -1024,6 +1043,45 @@
     </div>
     <div class="modal-foot">
       <button class="btn" id="sectionModalCancel" type="button">Cancel</button>
+    </div>
+  </div>
+</div>
+
+<!-- Quick open: Ctrl/Cmd + O -->
+<div class="modal-backdrop" id="quickOpenModal" hidden>
+  <div class="modal quick-open-modal" role="dialog" aria-modal="true" aria-labelledby="quickOpenTitle">
+    <h2 class="visually-hidden" id="quickOpenTitle">Quick open</h2>
+    <div class="quick-open-field">
+      <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.6 10.6 3 3" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>
+      <input id="quickOpenInput" type="text" placeholder="Search notes, blog posts and pages…" autocomplete="off" spellcheck="false" aria-label="Search documents" role="combobox" aria-expanded="true" aria-autocomplete="list" aria-controls="quickOpenList">
+      <kbd>Esc</kbd>
+    </div>
+    <div class="quick-open-list" id="quickOpenList" role="listbox" aria-label="Matching documents"></div>
+    <div class="quick-open-foot">
+      <span><kbd>↑</kbd><kbd>↓</kbd> navigate · <kbd>↵</kbd> open</span>
+      <span id="quickOpenCount"></span>
+    </div>
+  </div>
+</div>
+
+<!-- Keyboard shortcut reference -->
+<div class="modal-backdrop" id="shortcutsModal" hidden>
+  <div class="modal shortcuts-modal" role="dialog" aria-modal="true" aria-labelledby="shortcutsTitle">
+    <div class="modal-head">
+      <div class="modal-title-wrap">
+        <span class="modal-kicker">Reference <span class="shortcuts-version" id="appVersion"></span></span>
+        <h2 class="modal-title" id="shortcutsTitle">Keyboard shortcuts</h2>
+      </div>
+      <button class="modal-close" id="shortcutsModalClose" type="button" aria-label="Close dialog">✕</button>
+    </div>
+    <div class="shortcuts-search">
+      <input id="shortcutsSearch" type="search" placeholder="Search shortcuts…" aria-label="Search shortcuts" autocomplete="off" spellcheck="false">
+    </div>
+    <div class="modal-body shortcuts-body" id="shortcutsList"></div>
+    <div class="modal-foot">
+      <span class="shortcuts-note">Press <kbd>?</kbd> or click <strong>?</strong> to reopen this list.</span>
+      <a class="shortcuts-doclink" href="https://github.com/habibsnippets/writing-studio#readme" target="_blank" rel="noopener">Docs ↗</a>
+      <button class="btn btn-primary" id="shortcutsDone" type="button">Done</button>
     </div>
   </div>
 </div>

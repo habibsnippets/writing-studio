@@ -736,6 +736,54 @@ button { cursor: pointer; }
 
 .actions { display: flex; align-items: center; gap: 8px; flex: none; }
 
+.help-wrap { position: relative; display: flex; }
+.help-hint {
+  position: absolute;
+  top: 38px;
+  right: 0;
+  z-index: 25;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 226px;
+  padding: 10px 8px 10px 12px;
+  border: 1px solid var(--line-hi);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--fg-dim);
+}
+.help-hint[hidden] { display: none; }
+.help-hint::before {
+  content: "";
+  position: absolute;
+  top: -5px;
+  right: 13px;
+  width: 8px;
+  height: 8px;
+  border-top: 1px solid var(--line-hi);
+  border-left: 1px solid var(--line-hi);
+  background: var(--panel);
+  transform: rotate(45deg);
+}
+.help-hint span { flex: 1; }
+.help-hint-close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--fg-faint);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+}
+.help-hint-close:hover { background: var(--wash); color: var(--fg); }
+
 .menu-wrap { position: relative; }
 .menu {
   position: absolute;
@@ -2282,4 +2330,220 @@ select.site-input {
   color: var(--fg-faint);
   font-family: var(--mono);
   font-size: 11.5px;
+}
+
+/* --- Quick open & shortcut reference ----------------------- */
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.quick-open-modal {
+  max-width: 640px;
+  max-height: min(78vh, 680px);
+  overflow: hidden;
+}
+
+.quick-open-field {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg-faint);
+}
+.quick-open-field input {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  outline: none;
+  font-family: var(--font);
+  font-size: 16px;
+  color: var(--fg);
+}
+.quick-open-field input::placeholder { color: var(--fg-faint); }
+
+.quick-open-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.quick-open-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--fg);
+  text-align: left;
+  cursor: pointer;
+}
+.quick-open-row:hover { background: var(--wash); }
+.quick-open-row[aria-selected="true"] { background: var(--wash-hover); }
+
+.quick-open-kind {
+  flex: none;
+  min-width: 46px;
+  padding: 2px 5px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font-family: var(--mono);
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: center;
+  color: var(--fg-faint);
+}
+
+.quick-open-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.quick-open-title {
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.quick-open-meta {
+  font-family: var(--mono);
+  font-size: 9.5px;
+  color: var(--fg-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.quick-open-empty {
+  margin: 0;
+  padding: 34px 18px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--fg-dim);
+}
+
+.quick-open-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--line);
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--fg-faint);
+}
+.quick-open-foot span { display: flex; align-items: center; gap: 4px; }
+
+.quick-open-modal kbd,
+.shortcuts-modal kbd,
+.help-hint kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  padding: 1px 5px;
+  border: 1px solid var(--line-hi);
+  border-bottom-width: 2px;
+  border-radius: 5px;
+  background: var(--panel-hi);
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--fg-dim);
+}
+
+.shortcuts-modal { max-width: 640px; }
+.shortcuts-search { padding: 12px 20px 0; }
+.shortcuts-search input {
+  width: 100%;
+  height: 34px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-hi);
+  outline: none;
+  font-family: var(--font);
+  font-size: 12.5px;
+  color: var(--fg);
+}
+.shortcuts-search input::placeholder { color: var(--fg-faint); }
+.shortcuts-search input:focus { border-color: var(--line-hi); }
+.shortcuts-body {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px 28px;
+  align-items: start;
+}
+@media (max-width: 600px) {
+  .shortcuts-body { grid-template-columns: 1fr; }
+}
+
+.shortcut-group { display: flex; flex-direction: column; gap: 2px; }
+.shortcut-group h3 {
+  margin: 0 0 4px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--fg-faint);
+  font-weight: 600;
+}
+.shortcut-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 5px 0;
+  border-bottom: 1px dashed var(--line);
+  font-size: 12.5px;
+  color: var(--fg-dim);
+}
+.shortcut-row:last-child { border-bottom: 0; }
+.shortcut-keys { display: flex; align-items: center; gap: 3px; flex: none; }
+.shortcut-empty {
+  grid-column: 1 / -1;
+  margin: 0;
+  padding: 28px 10px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--fg-dim);
+}
+.shortcuts-version:not(:empty)::before { content: "·"; margin: 0 5px; }
+.shortcuts-note { margin-right: auto; font-size: 11px; color: var(--fg-faint); }
+.shortcuts-doclink {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--fg-faint);
+  text-decoration: none;
+}
+.shortcuts-doclink:hover { color: var(--fg); text-decoration: underline; }
+
+@media (max-width: 640px) {
+  .help-hint { right: auto; left: 0; width: 210px; }
+  .help-hint::before { right: auto; left: 13px; }
+  .shortcuts-modal .modal-foot { flex-wrap: wrap; }
+  .shortcuts-modal .shortcuts-note { flex-basis: 100%; }
 }

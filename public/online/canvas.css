@@ -494,6 +494,17 @@
 }
 #drawCanvas:focus { outline: none; }
 
+/* The laser trail is a separate layer: it fades without repainting the
+   diagram, and it is never part of an export. */
+#drawLaser {
+  position: absolute;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
 .draw-empty {
   position: absolute;
   left: 50%;

@@ -29,6 +29,20 @@ const el = {
   publishBtn: $("publishBtn"),
   menuBtn: $("menuBtn"),
   menu: $("menu"),
+  shortcutsBtn: $("shortcutsBtn"),
+  helpBtn: $("helpBtn"),
+  helpHint: $("helpHint"),
+  helpHintClose: $("helpHintClose"),
+  quickOpenModal: $("quickOpenModal"),
+  quickOpenInput: $("quickOpenInput"),
+  quickOpenList: $("quickOpenList"),
+  quickOpenCount: $("quickOpenCount"),
+  shortcutsModal: $("shortcutsModal"),
+  shortcutsList: $("shortcutsList"),
+  shortcutsSearch: $("shortcutsSearch"),
+  appVersion: $("appVersion"),
+  shortcutsModalClose: $("shortcutsModalClose"),
+  shortcutsDone: $("shortcutsDone"),
   openPost: $("openPost"),
   pinBtn: $("pinBtn"),
   unpublishBtn: $("unpublishBtn"),
@@ -528,6 +542,14 @@ function renderSiteItem(post, q) {
     </button>`;
 }
 
+function orderedLocalPosts() {
+  return [...state.localPosts].sort(
+    (a, b) =>
+      Number(!!b.pinned) - Number(!!a.pinned) ||
+      String(b.dateISO || "").localeCompare(String(a.dateISO || ""))
+  );
+}
+
 function renderList() {
   const q = el.search.value.trim().toLowerCase();
   const groups = [];
@@ -579,12 +601,7 @@ function renderList() {
     )
   );
   if (!localCollapsed) {
-    const local = [...state.localPosts].sort(
-      (a, b) =>
-        Number(!!b.pinned) - Number(!!a.pinned) ||
-        String(b.dateISO || "").localeCompare(String(a.dateISO || ""))
-    );
-    const localHtml = local.map((post) => renderLocalItem(post, q)).join("");
+    const localHtml = orderedLocalPosts().map((post) => renderLocalItem(post, q)).join("");
     groups.push(localHtml || `<p class="tree-empty">${q ? "No local blog posts match." : "No local blog posts yet. Use the + to start one."}</p>`);
   }
 
@@ -2241,22 +2258,425 @@ el.copyPush.addEventListener("click", () => {
   copy(`git add -A && git commit -m "writing update" && git push origin ${state.git?.branch || "main"}`);
 });
 
+/* --- keyboard shortcuts ------------------------------------ */
+
+const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent || "");
+
+const KEY_LABEL = {
+  mod: isMac ? "⌘" : "Ctrl",
+  shift: isMac ? "⇧" : "Shift",
+  alt: isMac ? "⌥" : "Alt",
+  enter: "↵",
+};
+
+const SHORTCUT_GROUPS = [
+  {
+    title: "Documents",
+    rows: [
+      { keys: ["mod", "O"], label: "Quick open a note, blog post or page" },
+      { keys: ["alt", "N"], label: "New private note" },
+      { keys: ["alt", "J"], label: "Next document in the sidebar" },
+      { keys: ["alt", "K"], label: "Previous document" },
+    ],
+  },
+  {
+    title: "Workspace",
+    rows: [
+      { keys: ["mod", "\\"], label: "Show or hide the sidebar" },
+      { keys: ["alt", "P"], label: "Show or hide the preview" },
+      { keys: ["alt", "1"], label: "Write mode" },
+      { keys: ["alt", "2"], label: "Draw mode" },
+      { keys: ["alt", "3"], label: "Split write and draw" },
+      { keys: ["mod", "shift", "F"], label: "Fullscreen focus mode" },
+      { keys: ["mod", "shift", "L"], label: "Light or dark theme" },
+    ],
+  },
+  {
+    title: "Writing",
+    rows: [
+      { keys: ["mod", "S"], label: "Save" },
+      { keys: ["mod", "enter"], label: "Recompile the preview" },
+      { keys: ["mod", "B"], label: "Bold" },
+      { keys: ["mod", "I"], label: "Italic" },
+      { keys: ["mod", "K"], label: "Insert a link" },
+    ],
+  },
+  {
+    title: "Finding your way",
+    rows: [
+      { keys: ["/"], label: "Filter the sidebar" },
+      { keys: ["?"], label: "This shortcut list" },
+    ],
+  },
+];
+
+function claimShortcut(event) {
+  event.preventDefault();
+  event.stopPropagation();
+}
+
+function isTypingTarget(target) {
+  const tag = target?.tagName;
+  return !!target?.isContentEditable || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+}
+
+function anyModalOpen() {
+  return !!document.querySelector(".modal-backdrop:not([hidden])");
+}
+
+const KEY_WORDS = {
+  mod: "mod cmd ctrl control command",
+  shift: "shift",
+  alt: "alt option",
+  enter: "enter return",
+};
+
+function shortcutHaystack(title, label, keys) {
+  const words = keys.map((key) => `${key} ${KEY_LABEL[key] || ""} ${KEY_WORDS[key] || ""}`).join(" ");
+  return `${title} ${label} ${words}`.toLowerCase();
+}
+
+function renderShortcuts(query = "") {
+  const q = query.trim().toLowerCase();
+  const groups = SHORTCUT_GROUPS.map(({ title, rows }) => ({
+    title,
+    rows: rows.filter(({ keys, label }) => !q || shortcutHaystack(title, label, keys).includes(q)),
+  })).filter(({ rows }) => rows.length);
+
+  if (!groups.length) {
+    el.shortcutsList.innerHTML = `<p class="shortcut-empty">No shortcuts match “${escapeHtml(query.trim())}”.</p>`;
+    return;
+  }
+
+  el.shortcutsList.innerHTML = groups
+    .map(
+      ({ title, rows }) => `
+      <section class="shortcut-group">
+        <h3>${escapeHtml(title)}</h3>
+        ${rows
+          .map(
+            ({ keys, label }) => `
+          <div class="shortcut-row">
+            <span>${escapeHtml(label)}</span>
+            <span class="shortcut-keys">${keys.map((key) => `<kbd>${escapeHtml(KEY_LABEL[key] || key)}</kbd>`).join("")}</span>
+          </div>`
+          )
+          .join("")}
+      </section>`
+    )
+    .join("");
+}
+
+let shortcutsReturnFocus = null;
+let appVersionLoaded = false;
+
+async function loadAppVersion() {
+  if (appVersionLoaded) return;
+  appVersionLoaded = true;
+  try {
+    const info = await api("/api/ping");
+    if (info?.version) el.appVersion.textContent = `v${info.version}`;
+  } catch {}
+}
+
+function openShortcuts() {
+  shortcutsReturnFocus = document.activeElement;
+  el.shortcutsSearch.value = "";
+  renderShortcuts();
+  el.shortcutsModal.hidden = false;
+  el.shortcutsSearch.focus({ preventScroll: true });
+  loadAppVersion();
+}
+
+const HELP_HINT_KEY = "writing-studio:help-hint-seen";
+let helpHintTimer = null;
+
+function hideHelpHint(remember = true) {
+  if (el.helpHint.hidden) return;
+  el.helpHint.hidden = true;
+  clearTimeout(helpHintTimer);
+  if (remember) {
+    try { localStorage.setItem(HELP_HINT_KEY, "1"); } catch {}
+  }
+}
+
+function showHelpHint() {
+  let seen = false;
+  try {
+    seen = localStorage.getItem(HELP_HINT_KEY) === "1";
+    if (!seen) localStorage.setItem(HELP_HINT_KEY, "1");
+  } catch {}
+  if (seen) return;
+  el.helpHint.hidden = false;
+  helpHintTimer = setTimeout(() => hideHelpHint(false), 9000);
+}
+
+function closeShortcuts() {
+  if (el.shortcutsModal.hidden) return;
+  el.shortcutsModal.hidden = true;
+  if (shortcutsReturnFocus && document.contains(shortcutsReturnFocus)) {
+    shortcutsReturnFocus.focus({ preventScroll: true });
+  }
+  shortcutsReturnFocus = null;
+}
+
+/* --- quick open -------------------------------------------- */
+
+let quickItems = [];
+let quickActive = 0;
+let quickReturnFocus = null;
+
+/* Mirror the sidebar order so Alt+J / Alt+K and an empty quick-open
+   list step through documents the same way the list reads. */
+function documentSequence() {
+  const items = [];
+
+  const walk = (node) => {
+    for (const child of node.children) walk(child);
+    for (const note of node.notes) {
+      items.push({
+        source: "note",
+        key: note.path,
+        title: note.title,
+        kind: "Note",
+        meta: note.folder || "private notes",
+      });
+    }
+  };
+  walk(buildNoteTree(state.notes?.folders || [], state.notes?.notes || []));
+
+  for (const post of orderedLocalPosts()) {
+    items.push({
+      source: "local",
+      key: post.slug,
+      title: post.title,
+      kind: "Blog",
+      meta: [post.draft ? "draft" : "", post.date || "local blog"].filter(Boolean).join(" · "),
+    });
+  }
+
+  const sections = state.siteSections.length ? state.siteSections : state.workspace?.sections || [];
+  for (const section of sections) {
+    for (const post of state.sitePosts.filter((item) => item.sectionId === section.id)) {
+      items.push({
+        source: "site",
+        key: post.id,
+        title: post.title,
+        kind: "Pages",
+        meta: [section.name, post.path].filter(Boolean).join(" · "),
+      });
+    }
+  }
+
+  return items;
+}
+
+/* Titles get a loose subsequence match so “ptf” finds “Pre-Training
+   foundations”. Folder and path text only matches literally — fuzzy
+   paths match almost everything on a deep vault. */
+function matchScore(text, query, fuzzy = true) {
+  const value = String(text || "").toLowerCase();
+  if (value.startsWith(query)) return 3;
+  if (value.includes(query)) return 2;
+  if (!fuzzy) return -1;
+  let at = 0;
+  for (const char of value) {
+    if (char === query[at]) at += 1;
+    if (at === query.length) return 1;
+  }
+  return -1;
+}
+
+function scoreDocument(item, query) {
+  if (!query) return 1;
+  const title = matchScore(item.title, query);
+  const rest = matchScore(`${item.meta} ${item.key}`, query, false);
+  if (title < 0 && rest < 0) return -1;
+  return Math.max(title, 0) * 3 + Math.max(rest, 0);
+}
+
+function syncQuickActive() {
+  const rows = [...el.quickOpenList.querySelectorAll(".quick-open-row")];
+  rows.forEach((row, index) => row.setAttribute("aria-selected", String(index === quickActive)));
+  const active = rows[quickActive];
+  if (active) {
+    el.quickOpenInput.setAttribute("aria-activedescendant", active.id);
+    active.scrollIntoView({ block: "nearest" });
+  } else {
+    el.quickOpenInput.removeAttribute("aria-activedescendant");
+  }
+}
+
+function setQuickActive(index) {
+  if (!quickItems.length) return;
+  const count = quickItems.length;
+  quickActive = ((index % count) + count) % count;
+  syncQuickActive();
+}
+
+function renderQuickOpen(query) {
+  const q = query.trim().toLowerCase();
+  quickItems = documentSequence()
+    .map((item) => ({ ...item, score: scoreDocument(item, q) }))
+    .filter((item) => item.score >= 0)
+    .sort((a, b) => b.score - a.score);
+
+  el.quickOpenList.innerHTML = quickItems.length
+    ? quickItems
+        .map(
+          (item, index) => `
+        <button class="quick-open-row" type="button" id="quickOpenItem-${index}" role="option" aria-selected="false" data-index="${index}">
+          <span class="quick-open-kind">${escapeHtml(item.kind)}</span>
+          <span class="quick-open-copy">
+            <span class="quick-open-title">${escapeHtml(item.title)}</span>
+            <span class="quick-open-meta">${escapeHtml(item.meta)}</span>
+          </span>
+        </button>`
+        )
+        .join("")
+    : `<p class="quick-open-empty">${
+        q ? `No documents match “${escapeHtml(query.trim())}”.` : "No notes, blog posts or pages yet."
+      }</p>`;
+
+  el.quickOpenCount.textContent = `${quickItems.length} ${quickItems.length === 1 ? "document" : "documents"}`;
+  quickActive = 0;
+  syncQuickActive();
+}
+
+function openQuickOpen() {
+  closeMenu();
+  quickReturnFocus = document.activeElement;
+  el.quickOpenModal.hidden = false;
+  el.quickOpenInput.value = "";
+  renderQuickOpen("");
+  el.quickOpenInput.focus({ preventScroll: true });
+}
+
+function closeQuickOpen({ restoreFocus = true } = {}) {
+  if (el.quickOpenModal.hidden) return;
+  el.quickOpenModal.hidden = true;
+  if (restoreFocus && quickReturnFocus && document.contains(quickReturnFocus)) {
+    quickReturnFocus.focus({ preventScroll: true });
+  }
+  quickReturnFocus = null;
+}
+
+function openQuickItem(index) {
+  const item = quickItems[index];
+  if (!item) return;
+  closeQuickOpen({ restoreFocus: false });
+  el.search.value = "";
+  openPost(item.key, item.source)
+    .then(() => el.editor.focus({ preventScroll: true }))
+    .catch((err) => toast(err.message));
+}
+
+function documentKey() {
+  if (!state.meta) return "";
+  return state.meta.path || state.meta.slug || state.meta.id || "";
+}
+
+function stepDocument(direction) {
+  const all = documentSequence();
+  if (!all.length) return;
+  const q = el.search.value.trim().toLowerCase();
+  const items = q ? all.filter((item) => scoreDocument(item, q) >= 0) : all;
+  if (!items.length) return;
+
+  const key = documentKey();
+  let index = items.findIndex((item) => item.source === state.source && item.key === key);
+  if (index < 0) index = direction > 0 ? -1 : 0;
+  const item = items[(index + direction + items.length) % items.length];
+
+  el.search.value = "";
+  openPost(item.key, item.source)
+    .then(() => el.editor.focus({ preventScroll: true }))
+    .catch((err) => toast(err.message));
+}
+
+function focusSidebarFilter() {
+  if (!state.railOn) setRail(true);
+  el.search.focus({ preventScroll: true });
+  el.search.select();
+}
+
+el.quickOpenInput.addEventListener("input", () => renderQuickOpen(el.quickOpenInput.value));
+el.quickOpenInput.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowDown") { claimShortcut(event); setQuickActive(quickActive + 1); return; }
+  if (event.key === "ArrowUp") { claimShortcut(event); setQuickActive(quickActive - 1); return; }
+  if (event.key === "Home") { claimShortcut(event); setQuickActive(0); return; }
+  if (event.key === "End") { claimShortcut(event); setQuickActive(quickItems.length - 1); return; }
+  if (event.key === "Enter") { claimShortcut(event); openQuickItem(quickActive); return; }
+  if (event.key === "Escape") { claimShortcut(event); closeQuickOpen(); }
+});
+el.quickOpenList.addEventListener("click", (event) => {
+  const row = event.target.closest(".quick-open-row");
+  if (row) openQuickItem(Number(row.dataset.index));
+});
+el.quickOpenModal.addEventListener("click", (event) => {
+  if (event.target === el.quickOpenModal) closeQuickOpen();
+});
+
+el.search.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  event.stopPropagation();
+  if (el.search.value) {
+    el.search.value = "";
+    renderList();
+  } else {
+    el.search.blur();
+  }
+});
+
+el.shortcutsBtn.addEventListener("click", () => {
+  closeMenu();
+  openShortcuts();
+});
+el.helpBtn.addEventListener("click", () => {
+  hideHelpHint(false);
+  openShortcuts();
+});
+el.helpHintClose.addEventListener("click", () => hideHelpHint());
+el.shortcutsSearch.addEventListener("input", () => renderShortcuts(el.shortcutsSearch.value));
+el.shortcutsModalClose.addEventListener("click", closeShortcuts);
+el.shortcutsDone.addEventListener("click", closeShortcuts);
+el.shortcutsModal.addEventListener("click", (event) => {
+  if (event.target === el.shortcutsModal) closeShortcuts();
+});
+
 document.addEventListener("keydown", (event) => {
   /* Typing (or saving) while the link prompt is up keeps the pasted URL. */
   if (pendingLink) resolvePendingLink("plain");
 
   const mod = event.metaKey || event.ctrlKey;
-  if (mod && event.key.toLowerCase() === "s") {
+  const key = event.key.toLowerCase();
+
+  /* Ctrl/Cmd+O opens the document switcher. A second press closes it. */
+  if (mod && !event.shiftKey && !event.altKey && key === "o") {
+    claimShortcut(event);
+    if (!el.quickOpenModal.hidden) closeQuickOpen();
+    else if (!anyModalOpen()) openQuickOpen();
+    return;
+  }
+
+  if (mod && key === "s") {
     event.preventDefault();
     save();
+    return;
   }
+
   /* Overleaf's compile shortcut. */
   if (mod && event.key === "Enter") {
     event.preventDefault();
     if (!state.previewOn) setPreview(true, { render: false });
     renderPreview();
+    return;
   }
+
   if (event.key === "Escape") {
+    hideHelpHint();
+    if (!el.quickOpenModal.hidden) { closeQuickOpen(); return; }
+    if (!el.shortcutsModal.hidden) { closeShortcuts(); return; }
     closeMenu();
     if (state.previewFocusOn && el.noteModal.hidden && el.sectionModal.hidden) exitPreviewFocus();
     if (!el.noteModal.hidden) closeNoteModal();
@@ -2264,12 +2684,64 @@ document.addEventListener("keydown", (event) => {
     else if (!el.siteModal.hidden) closeSiteModal();
     else if (!el.removeModal.hidden) closeRemoveModal();
     else if (!el.aiModal.hidden) closeAiModal();
+    return;
   }
-  if (!mod || document.activeElement !== el.editor) return;
-  const key = event.key.toLowerCase();
-  if (key === "b" || key === "i" || key === "k") {
+
+  if (mod && document.activeElement === el.editor && (key === "b" || key === "i" || key === "k")) {
     event.preventDefault();
     commands[{ b: "bold", i: "italic", k: "link" }[key]]();
+    return;
+  }
+
+  /* No workspace shortcut should fire behind an open dialog. */
+  if (anyModalOpen()) return;
+
+  /* Alt shortcuts read event.code because macOS turns Option+letter into
+     a different character in event.key. */
+  if (event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (event.code === "KeyN") { claimShortcut(event); startNewNote(""); return; }
+    if (event.code === "KeyP") { claimShortcut(event); setPreview(!state.previewOn); return; }
+    if (event.code === "KeyJ") { claimShortcut(event); stepDocument(1); return; }
+    if (event.code === "KeyK") { claimShortcut(event); stepDocument(-1); return; }
+    if (event.code === "Digit1") { claimShortcut(event); setMode("write"); return; }
+    if (event.code === "Digit2") { claimShortcut(event); setMode("draw"); return; }
+    if (event.code === "Digit3") { claimShortcut(event); setMode("split"); return; }
+    return;
+  }
+
+  if (
+    mod &&
+    !event.shiftKey &&
+    (event.code === "Backslash" || event.code === "IntlBackslash" || event.key === "\\")
+  ) {
+    claimShortcut(event);
+    setRail(!state.railOn);
+    return;
+  }
+
+  if (mod && event.shiftKey && key === "f") {
+    claimShortcut(event);
+    state.focusOn ? exitFocusMode() : enterFocusMode();
+    return;
+  }
+
+  if (mod && event.shiftKey && key === "l") {
+    claimShortcut(event);
+    toggleTheme();
+    return;
+  }
+
+  if (mod) return;
+
+  if (event.key === "/" && !event.shiftKey && !event.altKey && !isTypingTarget(event.target)) {
+    claimShortcut(event);
+    focusSidebarFilter();
+    return;
+  }
+
+  if (event.key === "?" && !isTypingTarget(event.target)) {
+    claimShortcut(event);
+    openShortcuts();
   }
 });
 
@@ -2294,6 +2766,11 @@ function applyTheme(name, persist = true) {
   window.dispatchEvent(new CustomEvent("themechange", { detail: name }));
 }
 
+function toggleTheme() {
+  const current = document.documentElement.getAttribute("data-theme") || "light";
+  applyTheme(current === "dark" ? "light" : "dark", true);
+}
+
 function initTheme() {
   let saved = "light";
   try {
@@ -2302,11 +2779,7 @@ function initTheme() {
   applyTheme(saved, false);
 
   if (el.themeToggle) {
-    el.themeToggle.addEventListener("click", () => {
-      const current = document.documentElement.getAttribute("data-theme") || "light";
-      const next = current === "dark" ? "light" : "dark";
-      applyTheme(next, true);
-    });
+    el.themeToggle.addEventListener("click", toggleTheme);
   }
 }
 
@@ -3785,4 +4258,7 @@ function initSiteConnect() {
   }
 
   checkForUpdate();
+  setTimeout(() => {
+    if (!anyModalOpen()) showHelpHint();
+  }, 700);
 })();

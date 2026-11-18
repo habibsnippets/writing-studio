@@ -238,6 +238,23 @@ Shortcuts:
 | `Ctrl/⌘ + K` | Insert link |
 | `Ctrl/⌘ + Enter` | Recompile preview |
 
+Workspace shortcuts (`Alt` is `⌥` on macOS). Press `?` when you are not typing in a field, or click the **?** button in the top bar, to show the same list. The panel is searchable and shows the app version and a link back to this guide.
+
+| Shortcut | Action |
+|---|---|
+| `Ctrl/⌘ + O` | Quick open a note, blog post or page |
+| `Alt + N` | New private note |
+| `Alt + J` / `Alt + K` | Next / previous document in the sidebar |
+| `Ctrl/⌘ + \` | Show or hide the sidebar |
+| `Alt + P` | Show or hide the preview |
+| `Alt + 1` / `Alt + 2` / `Alt + 3` | Write / Draw / Split |
+| `Ctrl/⌘ + Shift + F` | Fullscreen focus mode |
+| `Ctrl/⌘ + Shift + L` | Light or dark theme |
+| `/` | Focus the sidebar filter |
+| `?` | Keyboard shortcut list |
+
+Quick open searches titles, folder or section names, and file paths. Use `↑` / `↓` to move and `Enter` to open; `Esc` closes it and returns focus to where you were.
+
 ### Diagram canvas
 
 Open the **Draw** tab above the editor. The canvas is built for technical sketches, not polished illustrations.
@@ -253,6 +270,7 @@ Open the **Draw** tab above the editor. The canvas is built for technical sketch
 - Fills support solid, hachure, and cross-hatch styles.
 - Typography options include Virgil (the hand-drawn font), Sans, Mono, and Serif.
 - **Export area** crops a region; **Save to post** inserts the PNG into the active article.
+- The **Laser pointer** turns the cursor into a glowing teaching pointer. Its trail fades after a moment, and it never changes, saves, or exports the diagram.
 - Editable canvas scenes are kept in your browser's local storage per post, so the scene is not written into the Markdown file.
 
 Canvas shortcuts:
@@ -268,6 +286,7 @@ Canvas shortcuts:
 | `A` | Arrow |
 | `P` | Pen |
 | `Shift + H` | Highlighter |
+| `K` | Laser pointer — a fading trail for teaching |
 | `E` | Eraser |
 | `T` | Text |
 
@@ -296,7 +315,7 @@ PDFs are rendered locally with PDF.js — no upload service, no conversion serve
 1. Open the **Draw** tab.
 2. Click **PDF**, paste a PDF or arXiv URL, or drag a `.pdf` file onto the canvas.
 3. Choose **All pages** or a range such as `1-3, 5`.
-4. Annotate with the **Highlighter**, **Pen**, **Arrow**, and **Text** tools.
+4. Annotate with the **Highlighter**, **Pen**, **Laser pointer**, **Arrow**, and **Text** tools.
 5. Use **Export area** to crop the annotated region, then **Save to post**.
 
 Remote PDFs are streamed through `/api/proxy-pdf` so the browser can read them without CORS problems. The file is not stored on disk.
