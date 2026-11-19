@@ -309,6 +309,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
   text-decoration: none;
 }
 .rail-foot a:hover { color: var(--fg); }
+.rail-foot .rail-credit { margin: 0; }
 
 /* --- workspace ---------------------------------------------- */
 
