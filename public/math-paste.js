@@ -245,17 +245,133 @@ export function hasMathDelimiters(text) {
   return /(?:^|[^\\])\$|\\\(|\\\[/.test(String(text || ""));
 }
 
+/* A whole clipboard string may be one equation with its delimiters still on
+   it, especially when copied from a chat answer or a markdown editor. */
+function wholeMath(text) {
+  const value = String(text || "").trim();
+  let match = value.match(/^\$\$([\s\S]*?)\$\$$/);
+  if (match && !match[1].includes("$$")) {
+    const tex = match[1].trim();
+    if (tex) return { tex, display: true };
+  }
+  match = value.match(/^\\\[([\s\S]*?)\\\]$/);
+  if (match) {
+    const tex = match[1].trim();
+    if (tex) return { tex, display: true };
+  }
+  match = value.match(/^\$([^$\n]+?)\$$/);
+  if (match) {
+    const tex = match[1].trim();
+    if (tex) return { tex, display: false };
+  }
+  match = value.match(/^\\\(([\s\S]*?)\\\)$/);
+  if (match) {
+    const tex = match[1].trim();
+    if (tex) return { tex, display: false };
+  }
+  return null;
+}
+
 function looksLikeLatex(text) {
   if (!text || text.length > 300) return false;
   if (/\\[a-zA-Z]+/.test(text)) return true;
   return /[\^_]/.test(text) && /[=<>+\-]/.test(text);
 }
 
+const STOPWORDS = new Set([
+  "a", "an", "and", "any", "are", "as", "at", "be", "both", "but", "by",
+  "can", "could", "do", "does", "each", "etc", "for", "from", "has", "have",
+  "he", "her", "here", "his", "how", "if", "in", "into", "is", "it", "its",
+  "just", "let", "may", "might", "more", "most", "must", "no", "not", "of",
+  "on", "only", "or", "other", "our", "out", "per", "same", "she", "should",
+  "so", "some", "such", "than", "that", "the", "their", "them", "then", "there",
+  "these", "they", "this", "those", "through", "to", "too", "under", "up", "us",
+  "very", "via", "was", "we", "were", "what", "when", "where", "which", "while",
+  "who", "why", "will", "with", "without", "would", "yes", "you", "your",
+]);
+
+/* Words that start a sentence rather than name a variable. "At" is omitted
+   because it is a common symbol pair in equations copied from papers. */
+const SENTENCE_WORDS = new Set([
+  "if", "then", "let", "when", "where", "suppose", "assume", "given", "since",
+  "because", "but", "and", "or", "the", "this", "that", "these", "those", "we",
+  "you", "note",
+]);
+
+/* Plain text from a PDF has no MathML and often no delimiters. Keep this
+   deliberately conservative: a line with a relation and only short symbol
+   tokens is an equation, while prose that happens to contain "=" is not. */
+function looksLikePlainMath(text) {
+  const value = compact(text).replace(/[.。]$/, "");
+  if (!value || value.length > 300 || /[\r\n]/.test(value)) return false;
+  if (!/[=<>≤≥≠≈≡]/.test(value)) return false;
+
+  const words = value.match(/[A-Za-z]{2,}/g) || [];
+  if (words.some((word) => word === word.toLowerCase() && STOPWORDS.has(word))) return false;
+  if (words.some((word) => SENTENCE_WORDS.has(word.toLowerCase()))) return false;
+  const longWords = value.match(/[A-Za-z]{4,}/g) || [];
+  if (longWords.some((word) => !FUNCTIONS.has(word.toLowerCase()))) return false;
+
+  if (/[−–—×÷±∓≤≥≠≈≡∼∝→←↔⇒⇐⇔∈∉⊂⊃⊆⊇∪∩∞∑∏∫∂∇√…⋯∗^_+\-*/=<>]/.test(value)) return true;
+  return words.every((word) => word.length <= 3) && /(?:^|[^A-Za-z])[A-Za-z](?:[^A-Za-z]|$)/.test(value);
+}
+
+function normalizePlainMath(text) {
+  let value = String(text || "").normalize("NFKC");
+  value = value.replace(/[\u00a0\u200b-\u200d\u2060\ufeff]/g, " ");
+  value = value.replace(/[−–—]/g, "-");
+  for (const [char, tex] of Object.entries(OPERATORS)) {
+    if (char === "−" || !value.includes(char)) continue;
+    value = value.split(char).join(` ${tex} `);
+  }
+  for (const [char, tex] of Object.entries(GREEK)) {
+    if (value.includes(char)) value = value.split(char).join(` ${tex} `);
+  }
+  return compact(value);
+}
+
+/* Turn PDF-style linear text such as "St = St-1At + Bt" into
+   "S_{t} = S_{t-1} A_{t} + B_{t}". This is a best effort: PDF copying has
+   already thrown away the original font/subscript information. */
+function plainMathToTex(text) {
+  const source = String(text || "").trim();
+  if (!looksLikePlainMath(source) && !looksLikePlainMath(normalizePlainMath(source))) return "";
+  let value = normalizePlainMath(source).replace(/[.。]$/, "");
+
+  const stashed = [];
+  const stash = (tex) => `\u0000${stashed.push(tex) - 1}\u0000`;
+
+  value = value.replace(/\b(sin|cos|tan|cot|sec|csc|arcsin|arccos|arctan|sinh|cosh|tanh|log|ln|exp|lim|max|min|sup|inf|det|dim|gcd|ker|deg|arg|hom)\b/g,
+    (name) => stash(`\\${name}`));
+  value = value.replace(/\b([A-Z])([a-z]+)-(\d+)(?![0-9])/g,
+    (_, base, sub, index) => stash(`${base}_{${sub}-${index}}`));
+  value = value.replace(/\b([A-Z])([a-z]+)\b/g,
+    (_, base, sub) => stash(`${base}_{${sub}}`));
+  value = value.replace(/\b([A-Za-z])(\d+)\b/g, (_, base, index) => stash(`${base}^{${index}}`));
+  value = value.replace(/\s*([=+\-*/<>])\s*/g, " $1 ");
+  value = compact(value).replace(/\u0000(\d+)\u0000/g, (_, index) => stashed[Number(index)]);
+  value = value.replace(/\}(?=[A-Za-z\\])/g, "} ");
+  value = value.replace(/\s*\\(times|cdot|div|pm|mp|le|ge|ne|approx|equiv|sim|propto|to|leftarrow|rightarrow|leftrightarrow|Rightarrow|Leftarrow|Leftrightarrow|in|notin|subset|supset|subseteq|supseteq|cup|cap|infty|sum|prod|int|partial|nabla|dots|cdots|circ)\s*/g, " \\$1 ");
+  return compact(value);
+}
+
 export function mathFromClipboard(data) {
   const plain = (data?.getData("text/plain") || "").trim();
-  if (hasMathDelimiters(plain) || plain.length > 600) return "";
+  if (plain.length > 600) return "";
+
+  const delimited = wholeMath(plain);
+  if (delimited) return `${delimited.display ? "$$" : "$"}${delimited.tex}${delimited.display ? "$$" : "$"}`;
+
   const fromHtml = texFromMathHtml(data?.getData("text/html") || "");
   if (fromHtml) return fromHtml;
+
+  /* Do not reinterpret ordinary clipboard text that merely contains a dollar
+     sign (prices, shell snippets, mixed prose). Whole equations were handled
+     above. */
+  if (plain.includes("$")) return "";
+
   if (looksLikeLatex(plain)) return plain.includes("\n") ? `$$${plain}$$` : `$${plain}$`;
+  const plainTex = plainMathToTex(plain);
+  if (plainTex) return `$$${plainTex}$$`;
   return "";
 }
