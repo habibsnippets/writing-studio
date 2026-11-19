@@ -6,8 +6,8 @@
    canvas engine is the same one the local app uses.
    ============================================================ */
 
-import { mountCanvas } from "./canvas.js?v=20261119";
-import { mathFromClipboard } from "../math-paste.js?v=20261119";
+import { mountCanvas } from "./canvas.js?v=20261120";
+import { mathFromClipboard } from "../math-paste.js?v=20261120";
 import { kvGet, kvSet } from "./store.js";
 
 /* --- dom ---------------------------------------------------- */
@@ -103,7 +103,7 @@ async function loadNotes() {
 
 /* --- helpers ------------------------------------------------ */
 
-function toast(message) {
+function toast(message, ms = 2600) {
   toastEl.textContent = message;
   toastEl.hidden = false;
   requestAnimationFrame(() => toastEl.classList.add("is-on"));
@@ -111,7 +111,7 @@ function toast(message) {
   toastTimer = setTimeout(() => {
     toastEl.classList.remove("is-on");
     setTimeout(() => { if (!toastEl.classList.contains("is-on")) toastEl.hidden = true; }, 220);
-  }, 2600);
+  }, ms);
 }
 
 async function copyText(text) {

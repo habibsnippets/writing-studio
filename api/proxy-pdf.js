@@ -8,7 +8,10 @@
    local server.mjs, within the platform's response budget.
    ============================================================ */
 
-const MAX_PDF_BYTES = 4 * 1024 * 1024;
+/* A serverless response is capped near 4.5 MB, so larger papers are sent in
+   chunks the browser stitches back together (see importPdfFromUrl). */
+const CHUNK_BYTES = 3 * 1024 * 1024;
+const MAX_PDF_BYTES = 60 * 1024 * 1024;
 const TIMEOUT_MS = 45 * 1000;
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
@@ -88,9 +91,12 @@ export default async function handler(req, res) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   try {
+    const start = Math.max(0, Math.floor(Number(new URL(req.url, "http://localhost").searchParams.get("start")) || 0));
+    const headers = { "user-agent": USER_AGENT, accept: "application/pdf,application/octet-stream,*/*" };
+    if (start > 0) headers.range = `bytes=${start}-${start + CHUNK_BYTES - 1}`;
     const upstream = await fetch(parsed.href, {
       method: "GET",
-      headers: { "user-agent": USER_AGENT, accept: "application/pdf,application/octet-stream,*/*" },
+      headers,
       redirect: "follow",
       signal: controller.signal,
     });
@@ -102,19 +108,33 @@ export default async function handler(req, res) {
       return;
     }
 
+    const tooBig = { error: "That PDF is too large to import — download it and drop the file instead" };
     const announced = Number(upstream.headers.get("content-length") || 0);
-    if (announced > MAX_PDF_BYTES) {
-      res.status(413).json({ error: "PDF is larger than 4 MB — download it and drop the file instead" });
-      return;
+    let total = 0;
+    let buffer;
+    if (upstream.status === 206) {
+      total = Number((upstream.headers.get("content-range") || "").split("/")[1]) || 0;
+      if (total > MAX_PDF_BYTES) {
+        res.status(413).json(tooBig);
+        return;
+      }
+      buffer = Buffer.from(await upstream.arrayBuffer());
+      if (!total) total = start + buffer.length;
+    } else {
+      if (announced > MAX_PDF_BYTES) {
+        res.status(413).json(tooBig);
+        return;
+      }
+      const whole = Buffer.from(await upstream.arrayBuffer());
+      if (whole.length > MAX_PDF_BYTES) {
+        res.status(413).json(tooBig);
+        return;
+      }
+      total = whole.length;
+      buffer = whole.subarray(start, start + CHUNK_BYTES);
     }
 
-    const buffer = Buffer.from(await upstream.arrayBuffer());
-    if (buffer.length > MAX_PDF_BYTES) {
-      res.status(413).json({ error: "PDF is larger than 4 MB — download it and drop the file instead" });
-      return;
-    }
-
-    if (buffer.subarray(0, 5).toString("utf8") !== "%PDF-") {
+    if (start === 0 && buffer.subarray(0, 5).toString("utf8") !== "%PDF-") {
       const head = buffer.subarray(0, 200).toString("utf8");
       res.status(422).json({
         error: /<!doctype|<html/i.test(head)
@@ -124,6 +144,7 @@ export default async function handler(req, res) {
       return;
     }
 
+    res.setHeader("x-total-size", String(total));
     res.setHeader("content-type", "application/pdf");
     res.setHeader("content-length", String(buffer.length));
     res.setHeader("x-filename", encodeURIComponent(filenameFrom(upstream, parsed.href)));

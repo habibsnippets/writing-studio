@@ -12,7 +12,7 @@
    ============================================================ */
 
 import { STICKERS, STICKER_CATEGORIES, stickerDataUrl } from "../stickers.js";
-import { mathFromClipboard } from "../math-paste.js?v=20261119";
+import { mathFromClipboard } from "../math-paste.js?v=20261120";
 import { currentTheme, normalizeThemeOrigin, paintForTheme, themedColor, themedStroke } from "../theme-colors.js";
 import { kvGet, kvSet, kvRemove, putImageBlob, getImageBlob } from "./store.js";
 
@@ -38,6 +38,10 @@ const STICKER_DRAG_TYPE = "application/x-writing-studio-sticker";
 
 const PDF_JS_ROOT = "/online/vendor/pdfjs/";
 const PDF_MAX_PAGES = 20;
+/* Papers over this size are fetched in pieces and imported at reduced quality. */
+const PDF_SMALL_BYTES = 4 * 1024 * 1024;
+const PDF_COMPRESSED_SCALE = 0.6;
+const PDF_COMPRESSED_QUALITY = 0.72;
 /* PDF pages are shown at up to 660 CSS px wide. Render them at 2x that
    width so the page stays crisp on Retina screens and in 2x exports without
    rasterising and PNG-encoding tens of megapixels per page, which used to
@@ -979,8 +983,8 @@ export function mountCanvas(opts = {}) {
   const selected = () => state.elements.filter((e) => state.selected.has(e.id));
   const firstSelected = () => selected()[0] || null;
 
-  function notify(message) {
-    if (typeof opts.notify === "function") opts.notify(message);
+  function notify(message, ms) {
+    if (typeof opts.notify === "function") opts.notify(message, ms);
   }
 
   function setStatus(text, tone = "saved") {
@@ -1660,7 +1664,7 @@ export function mountCanvas(opts = {}) {
   /* --- PDF pages -------------------------------------------- */
 
   let pdfjsPromise = null;
-  const pdf = { file: null, doc: null, at: null, busy: false, fetchController: null, choice: "all" };
+  const pdf = { file: null, doc: null, at: null, busy: false, fetchController: null, choice: "all", compress: false };
 
   function loadPdfjs() {
     if (!pdfjsPromise) {
@@ -1714,6 +1718,7 @@ export function mountCanvas(opts = {}) {
     if (el.pdfFieldWrap) el.pdfFieldWrap.hidden = false;
     pdf.file = null;
     pdf.at = null;
+    pdf.compress = false;
     pdf.choice = "all";
     const doc = pdf.doc;
     pdf.doc = null;
@@ -1798,23 +1803,35 @@ export function mountCanvas(opts = {}) {
     }, 45000);
 
     try {
-      const res = await fetch(`/api/proxy-pdf?url=${encodeURIComponent(url)}`, {
-        signal: controller.signal,
-      });
-
-      if (!res.ok) {
-        const errJson = await res.json().catch(() => ({}));
-        throw new Error(errJson.error || `HTTP ${res.status}: Failed to download PDF`);
-      }
-
-      const xFilename = res.headers.get("x-filename");
-      if (xFilename) {
-        try {
-          displayName = decodeURIComponent(xFilename);
-        } catch {}
-      }
-
-      const blob = await res.blob();
+      /* The host caps each response near 4 MB, so fetch in pieces and
+         stitch them back together. */
+      const parts = [];
+      let received = 0;
+      let totalSize = 0;
+      do {
+        const res = await fetch(`/api/proxy-pdf?url=${encodeURIComponent(url)}&start=${received}`, {
+          signal: controller.signal,
+        });
+        if (!res.ok) {
+          const errJson = await res.json().catch(() => ({}));
+          throw new Error(errJson.error || `HTTP ${res.status}: Failed to download PDF`);
+        }
+        const xFilename = res.headers.get("x-filename");
+        if (xFilename && !parts.length) {
+          try {
+            displayName = decodeURIComponent(xFilename);
+          } catch {}
+        }
+        totalSize = Number(res.headers.get("x-total-size")) || 0;
+        const part = await res.blob();
+        if (!part.size) throw new Error("The download stopped early");
+        parts.push(part);
+        received += part.size;
+        if (totalSize > PDF_SMALL_BYTES) {
+          el.pdfMeta.textContent = `downloading… ${Math.min(100, Math.round((received / totalSize) * 100))}%`;
+        }
+      } while (received < totalSize);
+      const blob = new Blob(parts, { type: "application/pdf" });
       clearTimeout(timeout);
       if (controller.signal.aborted) return;
       pdf.fetchController = null;
@@ -1865,6 +1882,7 @@ export function mountCanvas(opts = {}) {
 
   async function openPdfDoc(file, at = null) {
     pdf.file = file;
+    pdf.compress = file.size > PDF_SMALL_BYTES;
     pdf.at = at;
     el.pdfPanel.hidden = false;
     el.pdfUrlRow.hidden = true;
@@ -1987,8 +2005,9 @@ export function mountCanvas(opts = {}) {
         const page = await doc.getPage(num);
         try {
           const base = page.getViewport({ scale: 1 });
-          const widthScale = PDF_RENDER_WIDTH / Math.max(1, base.width);
-          const edgeScale = PDF_RENDER_MAX_EDGE / Math.max(base.width, base.height);
+          const shrink = pdf.compress ? PDF_COMPRESSED_SCALE : 1;
+          const widthScale = (PDF_RENDER_WIDTH * shrink) / Math.max(1, base.width);
+          const edgeScale = (PDF_RENDER_MAX_EDGE * shrink) / Math.max(base.width, base.height);
           const scale = clamp(Math.min(widthScale, edgeScale), 0.5, 8);
           const viewport = page.getViewport({ scale });
           const bitmap = document.createElement("canvas");
@@ -2028,7 +2047,9 @@ export function mountCanvas(opts = {}) {
           /* PNG keeps PDF text and fine rules sharp. JPEG's block
              compression was visibly smearing glyph edges, especially
              once the bitmap was scaled for display. */
-          const blob = await canvasToBlob(bitmap, "image/png");
+          const blob = pdf.compress
+            ? await canvasToBlob(bitmap, "image/jpeg", PDF_COMPRESSED_QUALITY)
+            : await canvasToBlob(bitmap, "image/png");
           let src;
           try {
             const id = `pdf-${Date.now().toString(36)}-${num}-${Math.random().toString(36).slice(2, 7)}`;
@@ -2055,12 +2076,17 @@ export function mountCanvas(opts = {}) {
 
     pdf.busy = false;
     const at = pdf.at;
+    const compressed = pdf.compress;
     closePdfPanel();
     if (!made.length) {
       notify("No pages were rendered");
       return;
     }
     addPdfPages(made, at);
+    if (compressed) {
+      notify("The PDF size was > 4MB, compressed for easy import. Download and import for the original quality.", 6000);
+      return;
+    }
     notify(
       inlineFallback
         ? `${made.length} page${made.length === 1 ? "" : "s"} added · browser storage was full, kept inline`
