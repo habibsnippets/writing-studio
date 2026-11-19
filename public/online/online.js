@@ -530,6 +530,10 @@ function ensureCanvas() {
 
     notify: toast,
 
+    /* KaTeX is already loaded in this page; keep equation rendering local so
+       the static online studio does not need the local server's endpoint. */
+    renderMathHtml: (text) => renderMarkdown(text),
+
     /* There is no post to write into here, so an export snippet goes to the
        clipboard instead of a file on a server. */
     insertMarkdown: async (markdown) => {

@@ -1569,8 +1569,8 @@ export function mountCanvas(opts = {}) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ text }),
     });
-    const data = await res.json();
-    if (!res.ok || !data.ok) throw new Error(data.error || "Could not render the equation");
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data?.ok) throw new Error(data?.error || `Could not render the equation (HTTP ${res.status})`);
     const css = await katexInlineCss();
 
     const box = document.createElement("div");

@@ -1522,16 +1522,25 @@ export function mountCanvas(opts = {}) {
     return katexCssPromise;
   }
 
-  /* Render text containing $…$ maths to a crisp bitmap: markdown -> KaTeX
-     HTML (server) -> SVG foreignObject -> PNG. */
+  /* Render text containing $…$ maths to a crisp bitmap.
+
+     The online studio has no Node backend behind it, so the page supplies
+     its own markdown/KaTeX renderer. The server endpoint remains the local
+     app's path. */
   async function mathTextToImage(text, color, fmt = {}) {
-    const res = await fetch("/api/ai/render", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ text }),
-    });
-    const data = await res.json();
-    if (!res.ok || !data.ok) throw new Error(data.error || "Could not render the equation");
+    let html;
+    if (typeof opts.renderMathHtml === "function") {
+      html = opts.renderMathHtml(text);
+    } else {
+      const res = await fetch("/api/ai/render", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data?.ok) throw new Error(data?.error || `Could not render the equation (HTTP ${res.status})`);
+      html = data.html;
+    }
     const css = await katexInlineCss();
 
     const box = document.createElement("div");
@@ -1539,7 +1548,7 @@ export function mountCanvas(opts = {}) {
     box.style.cssText =
       "position:fixed;left:-10000px;top:0;display:inline-block;max-width:520px;padding:6px 8px;" +
       `font:${fmt.fontSize || 18}px/1.5 ${fmt.fontFamily ? FONTS[fmt.fontFamily] || FONTS.sans : "system-ui,sans-serif"};visibility:hidden;`;
-    box.innerHTML = data.html;
+    box.innerHTML = html;
     box.querySelectorAll("p,ul,ol").forEach((n) => (n.style.margin = "0 0 0.5em"));
     box.querySelectorAll(".math-block,.katex-display").forEach((n) => (n.style.margin = "0.3em 0"));
     document.body.appendChild(box);
