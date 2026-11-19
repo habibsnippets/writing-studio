@@ -6,8 +6,8 @@
    canvas engine is the same one the local app uses.
    ============================================================ */
 
-import { mountCanvas } from "./canvas.js";
-import { mathFromClipboard } from "../math-paste.js";
+import { mountCanvas } from "./canvas.js?v=20261119";
+import { mathFromClipboard } from "../math-paste.js?v=20261119";
 import { kvGet, kvSet } from "./store.js";
 
 /* --- dom ---------------------------------------------------- */
@@ -25,6 +25,8 @@ const previewBtn = $("previewBtn");
 const downloadBtn = $("downloadBtn");
 const themeBtn = $("themeBtn");
 const writePane = $("writePane");
+const writeToolbar = $("writeToolbar");
+const writeImageInput = $("writeImageInput");
 const drawPane = $("drawPane");
 const drawSurface = $("drawSurface");
 const noteBody = $("noteBody");
@@ -583,6 +585,101 @@ noteBody.addEventListener("input", () => {
   renderPreview();
   renderList();
 });
+
+/* --- formatting toolbar ------------------------------------- */
+
+function insert(text, selectFrom, selectTo) {
+  const start = noteBody.selectionStart;
+  const end = noteBody.selectionEnd;
+  noteBody.setRangeText(text, start, end, "end");
+  if (typeof selectFrom === "number") {
+    noteBody.selectionStart = start + selectFrom;
+    noteBody.selectionEnd = start + (selectTo ?? selectFrom);
+  }
+  noteBody.focus();
+  noteBody.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function surround(before, after, placeholder = "") {
+  const start = noteBody.selectionStart;
+  const end = noteBody.selectionEnd;
+  const selected = noteBody.value.slice(start, end) || placeholder;
+  insert(before + selected + after, before.length, before.length + selected.length);
+}
+
+function prefixLine(prefix) {
+  const start = noteBody.selectionStart;
+  const lineStart = noteBody.value.lastIndexOf("\n", start - 1) + 1;
+  noteBody.setRangeText(prefix, lineStart, lineStart, "end");
+  noteBody.focus();
+  noteBody.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+function block(text, caret) {
+  const start = noteBody.selectionStart;
+  const atLineStart = start === 0 || noteBody.value[start - 1] === "\n";
+  const pad = atLineStart ? "" : "\n";
+  insert(pad + text + "\n", pad.length + (caret ?? text.length), pad.length + (caret ?? text.length));
+}
+
+const commands = {
+  h2: () => prefixLine("## "),
+  bold: () => surround("**", "**", "bold text"),
+  italic: () => surround("*", "*", "italic"),
+  strike: () => surround("~~", "~~", "text"),
+  code: () => surround("`", "`", "code"),
+  link: () => {
+    const { selectionStart: start, selectionEnd: end, value } = noteBody;
+    const selected = value.slice(start, end);
+    if (/^https?:\/\//.test(selected)) insert(`[](${selected})`, 1, 1);
+    else surround("[", "](https://)", "link text");
+  },
+  image: () => writeImageInput.click(),
+  math: () => surround("$", "$", "E = mc^2"),
+  mathblock: () => block("$$\n\\frac{a}{b} = c\n$$", 3),
+  ul: () => prefixLine("- "),
+  ol: () => prefixLine("1. "),
+  quote: () => prefixLine("> "),
+  codeblock: () => block("```python\n\n```", 12),
+  table: () => block("| Column | Column |\n| --- | --- |\n| cell | cell |", 30),
+  hr: () => block("---"),
+};
+
+writeToolbar.addEventListener("mousedown", (event) => {
+  if (event.target.closest("[data-cmd]")) event.preventDefault();
+});
+writeToolbar.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-cmd]");
+  if (button) commands[button.dataset.cmd]?.();
+});
+
+writeImageInput.addEventListener("change", () => {
+  const file = writeImageInput.files?.[0];
+  writeImageInput.value = "";
+  if (file) insertImageFile(file);
+});
+
+async function insertImageFile(file) {
+  if (!file.type.startsWith("image/")) return toast("That is not an image");
+  const note = activeNote();
+  if (!note) return;
+  try {
+    const url = await readAsDataUrl(file);
+    if (activeNote() !== note) return;
+    note.images = note.images || [];
+    note.images.push(url);
+    const isSvg = file.type === "image/svg+xml";
+    const alt = (file.name || "image")
+      .replace(/\.[a-z0-9]+$/i, "")
+      .replace(/[-_]+/g, " ")
+      .trim() || "image";
+    const token = `note-image-${note.images.length}.${isSvg ? "svg" : "png"}`;
+    block(`![${alt}](${token})`);
+    toast("Image embedded in the note");
+  } catch (err) {
+    toast(err.message || "Could not add the image");
+  }
+}
 
 /* The write pane is a plain textarea, so a browser drops an image on paste.
    Keep the exported PNG in the note as a data URL and embed it. */

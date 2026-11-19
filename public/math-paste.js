@@ -231,7 +231,10 @@ export function texFromMathHtml(html) {
   if (!found.length) {
     for (const katex of doc.querySelectorAll(".katex")) {
       const text = compact(katex.querySelector(".katex-html")?.textContent || katex.textContent);
-      if (text) add(`\\text{${escapeTexText(text)}}`, displayOf(katex, null));
+      if (!text) continue;
+      /* If the source annotation was stripped, recover subscripts from the
+         visible symbols before falling back to plain text. */
+      add(plainMathToTex(text) || `\\text{${escapeTexText(text)}}`, displayOf(katex, null));
     }
   }
 
@@ -355,9 +358,23 @@ function plainMathToTex(text) {
   return compact(value);
 }
 
+function cleanClipboardText(text) {
+  let value = String(text || "")
+    .replace(/[\u200b-\u200d\u2060\ufeff]/g, "")
+    .replace(/\u00a0/g, " ")
+    .trim();
+  /* Chat answers and code editors sometimes copy the equation inside a
+     fenced block or a pair of backticks. */
+  const fence = value.match(/^```(?:latex|tex|math)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$/i);
+  if (fence) value = fence[1].trim();
+  const inline = value.match(/^`([^`\n]+)`$/);
+  if (inline) value = inline[1].trim();
+  return value;
+}
+
 export function mathFromClipboard(data) {
-  const plain = (data?.getData("text/plain") || "").trim();
-  if (plain.length > 600) return "";
+  const plain = cleanClipboardText(data?.getData("text/plain") || "");
+  if (!plain || plain.length > 600) return "";
 
   const delimited = wholeMath(plain);
   if (delimited) return `${delimited.display ? "$$" : "$"}${delimited.tex}${delimited.display ? "$$" : "$"}`;
