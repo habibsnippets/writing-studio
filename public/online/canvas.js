@@ -12,7 +12,7 @@
    ============================================================ */
 
 import { STICKERS, STICKER_CATEGORIES, stickerDataUrl } from "../stickers.js";
-import { mathFromClipboard } from "../math-paste.js?v=20261121";
+import { mathFromClipboard } from "../math-paste.js?v=20261122";
 import { currentTheme, normalizeThemeOrigin, paintForTheme, themedColor, themedStroke } from "../theme-colors.js";
 import { kvGet, kvSet, kvRemove, putImageBlob, getImageBlob } from "./store.js";
 
@@ -3265,6 +3265,20 @@ export function mountCanvas(opts = {}) {
     el.export.setAttribute("aria-pressed", String(state.exportMode));
   }
 
+  /* Excalidraw-style: the shortcut sits in the corner of each tool button. */
+  function addToolKeyBadges() {
+    root.querySelectorAll(".draw-tool[aria-keyshortcuts]").forEach((b) => {
+      if (b.querySelector(".tool-key")) return;
+      const key = (b.getAttribute("aria-keyshortcuts") || "").replace("Shift+", "⇧");
+      const badge = document.createElement("span");
+      badge.className = "tool-key";
+      badge.textContent = key;
+      badge.setAttribute("aria-hidden", "true");
+      b.appendChild(badge);
+    });
+  }
+  addToolKeyBadges();
+
   function syncToolUI() {
     root.querySelectorAll("[data-tool]").forEach((b) => {
       b.classList.toggle("is-active", b.dataset.tool === state.tool);
@@ -5942,10 +5956,38 @@ export function mountCanvas(opts = {}) {
       return;
     }
 
+    /* Any other text becomes a text element, so pasting never silently does
+       nothing. */
+    if (text) {
+      event.preventDefault();
+      pasteTextElement(text);
+      return;
+    }
+
     if (state.clipboard.length) {
       event.preventDefault();
       pasteClipboard();
     }
+  }
+
+  function pasteTextElement(text) {
+    if (state.editingId) commitText();
+    const { w: vw, h: vh } = stageSize();
+    const item = blankElement("text", wx(vw / 2), wy(vh / 2), 0, 0, state.style);
+    item.text = text.replace(/\r/g, "").slice(0, 5000);
+    refreshTextSize(item);
+    item.x -= item.w / 2;
+    item.y -= item.h / 2;
+    state.elements.push(item);
+    state.selected = new Set([item.id]);
+    state.tool = "select";
+    syncToolUI();
+    syncStyleUI();
+    commitHistory();
+    updateUI();
+    render();
+    scheduleSave();
+    notify("Text pasted");
   }
 
   /* --- dropped images -------------------------------------- */

@@ -189,7 +189,7 @@ function displayOf(node, math) {
 }
 
 export function texFromMathHtml(html) {
-  if (!html || !/(?:application\/x-tex|application\/x-latex|data-tex|data-latex|<math\b|\bmjx-container\b|\bkatex\b)/i.test(html)) return "";
+  if (!html || !/(?:application\/x-tex|application\/x-latex|math\/tex|data-tex|data-latex|<math\b|\bmjx-container\b|\bkatex\b|\\displaystyle|\\begin\{|\bmwe-math|\bdata-math)/i.test(html)) return "";
   const doc = new DOMParser().parseFromString(html, "text/html");
   const found = [];
   const seen = new Set();
@@ -207,6 +207,20 @@ export function texFromMathHtml(html) {
   for (const node of doc.querySelectorAll("[data-tex], [data-latex]")) {
     const tex = node.getAttribute("data-tex") || node.getAttribute("data-latex");
     add(tex, displayOf(node, node.closest("math")));
+  }
+
+  /* MathJax 2 keeps the source in a <script type="math/tex"> beside the output. */
+  for (const node of doc.querySelectorAll('script[type^="math/tex"]')) {
+    add(node.textContent, /mode=display/i.test(node.getAttribute("type") || ""));
+  }
+
+  /* Wikipedia and many wikis render equations as images whose alt text is
+     the source: {\displaystyle E=mc^{2}}. */
+  for (const img of doc.querySelectorAll("img[alt]")) {
+    const alt = (img.getAttribute("alt") || "").trim();
+    const m = alt.match(/^\{\\(display|text)style\s+([\s\S]*)\}$/);
+    if (m) add(m[2], !!img.closest(".mwe-math-element-block, .mwe-math-fallback-image-display"));
+    else if (img.matches(".tex, .latex, .math, [class*='math-fallback']") && /[\\^_=]/.test(alt)) add(alt, false);
   }
 
   for (const node of doc.querySelectorAll('annotation[encoding="application/x-tex"], annotation[encoding="application/x-latex"]')) {
@@ -276,7 +290,7 @@ function wholeMath(text) {
 }
 
 function looksLikeLatex(text) {
-  if (!text || text.length > 300) return false;
+  if (!text || text.length > 600) return false;
   if (/\\[a-zA-Z]+/.test(text)) return true;
   return /[\^_]/.test(text) && /[=<>+\-]/.test(text);
 }
@@ -307,7 +321,13 @@ const SENTENCE_WORDS = new Set([
 function looksLikePlainMath(text) {
   const value = compact(text).replace(/[.。]$/, "");
   if (!value || value.length > 300 || /[\r\n]/.test(value)) return false;
-  if (!/[=<>≤≥≠≈≡]/.test(value)) return false;
+  if (!/[=<>≤≥≠≈≡]/.test(value)) {
+    /* No relation sign: still math when it is short and carries symbols that
+       prose never has (Greek letters, sums, roots, super/subscripts). */
+    if (value.length > 80 || !/[α-ωΑ-Ω∑∏∫√∂∇∞±×÷⁰¹²³⁴⁵⁶⁷⁸⁹ⁿ₀₁₂₃₄₅₆₇₈₉ᵢⱼ]/.test(value)) return false;
+    const loose = value.match(/[A-Za-z]{2,}/g) || [];
+    return !loose.some((w) => STOPWORDS.has(w.toLowerCase()) || SENTENCE_WORDS.has(w.toLowerCase()) || (w.length > 3 && !FUNCTIONS.has(w.toLowerCase())));
+  }
 
   const words = value.match(/[A-Za-z]{2,}/g) || [];
   if (words.some((word) => word === word.toLowerCase() && STOPWORDS.has(word))) return false;
@@ -319,8 +339,21 @@ function looksLikePlainMath(text) {
   return words.every((word) => word.length <= 3) && /(?:^|[^A-Za-z])[A-Za-z](?:[^A-Za-z]|$)/.test(value);
 }
 
+const SUPER = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼ⁿⁱ";
+const SUPER_TO = "0123456789+-=ni";
+const SUB = "₀₁₂₃₄₅₆₇₈₉₊₋₌ₐₑₒₓₙᵢⱼₜ";
+const SUB_TO = "0123456789+-=aeoxnijt";
+
+/* x² -> x^{2}, aᵢ -> a_{i}. Runs before NFKC, which would flatten them. */
+function scriptsToTex(text) {
+  const run = (set, to, mark) => (value) =>
+    value.replace(new RegExp(`[${set}]+`, "g"), (chunk) =>
+      `${mark}{${[...chunk].map((ch) => to[set.indexOf(ch)]).join("")}}`);
+  return run(SUB, SUB_TO, "_")(run(SUPER, SUPER_TO, "^")(String(text || "")));
+}
+
 function normalizePlainMath(text) {
-  let value = String(text || "").normalize("NFKC");
+  let value = scriptsToTex(text).normalize("NFKC");
   value = value.replace(/[\u00a0\u200b-\u200d\u2060\ufeff]/g, " ");
   value = value.replace(/[−–—]/g, "-");
   for (const [char, tex] of Object.entries(OPERATORS)) {
@@ -375,6 +408,14 @@ function cleanClipboardText(text) {
 export function mathFromClipboard(data) {
   const plain = cleanClipboardText(data?.getData("text/plain") || "");
   if (!plain || plain.length > 600) return "";
+
+  /* \begin{equation} … \end{equation} (and align, matrix…) pasted bare. */
+  if (/^\\begin\{[a-z*]+\}[\s\S]*\\end\{[a-z*]+\}$/i.test(plain)) {
+    /* KaTeX has no equation environment; the $$ block already is one. */
+    const body = plain.replace(/^\\begin\{equation\*?\}\s*|\s*\\end\{equation\*?\}$/g, "")
+      .replace(/^\\begin\{align\*?\}/, "\\begin{aligned}").replace(/\\end\{align\*?\}$/, "\\end{aligned}");
+    return `$$${body}$$`;
+  }
 
   const delimited = wholeMath(plain);
   if (delimited) return `${delimited.display ? "$$" : "$"}${delimited.tex}${delimited.display ? "$$" : "$"}`;

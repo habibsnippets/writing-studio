@@ -6,8 +6,8 @@
    canvas engine is the same one the local app uses.
    ============================================================ */
 
-import { mountCanvas } from "./canvas.js?v=20261121";
-import { mathFromClipboard } from "../math-paste.js?v=20261121";
+import { mountCanvas } from "./canvas.js?v=20261122";
+import { mathFromClipboard } from "../math-paste.js?v=20261122";
 import { kvGet, kvSet } from "./store.js";
 
 /* --- dom ---------------------------------------------------- */
