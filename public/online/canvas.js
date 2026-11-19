@@ -12,7 +12,7 @@
    ============================================================ */
 
 import { STICKERS, STICKER_CATEGORIES, stickerDataUrl } from "../stickers.js";
-import { mathFromClipboard } from "../math-paste.js?v=20261120";
+import { mathFromClipboard } from "../math-paste.js?v=20261121";
 import { currentTheme, normalizeThemeOrigin, paintForTheme, themedColor, themedStroke } from "../theme-colors.js";
 import { kvGet, kvSet, kvRemove, putImageBlob, getImageBlob } from "./store.js";
 
@@ -102,6 +102,7 @@ const TOOL_KEYS = {
   l: "line", a: "arrow", p: "pen", t: "text",
   e: "eraser", k: "laser",
   x: "ai",
+  q: "quote",
 };
 
 /* Which style groups each element type (and the tool that draws it) can
@@ -3222,6 +3223,8 @@ export function mountCanvas(opts = {}) {
     let text = "Drag to draw · Drop or paste an image or PDF · Space to pan · V R D O L A P K T E ⇧H X pick a tool · Alt-click overlapping elements";
     if (state.pending) {
       text = "Click to place the far end · drop it on a shape to connect · Esc to cancel";
+    } else if (state.tool === "quote") {
+      text = "Drag over the paper text you want to quote — it is copied, then paste it into the write pane · Esc to cancel";
     } else if (state.tool === "ai") {
       text = "Drag a box over lines, equations or figures to explain with AI · Esc to cancel";
     } else if (state.exportMode) {
@@ -3607,7 +3610,7 @@ export function mountCanvas(opts = {}) {
   }
 
   function setTool(tool) {
-    if (!["select", "hand", "rect", "diamond", "ellipse", "line", "arrow", "pen", "highlight", "eraser", "text", "laser", "ai"].includes(tool)) return;
+    if (!["select", "hand", "rect", "diamond", "ellipse", "line", "arrow", "pen", "highlight", "eraser", "text", "laser", "ai", "quote"].includes(tool)) return;
     if (state.editingId) commitText();
     if (state.pending) cancelPendingDraw();
     if (tool !== "laser") clearLaser();
@@ -4740,6 +4743,23 @@ export function mountCanvas(opts = {}) {
     groq: "Groq",
   };
 
+  /* Copy the text under a dragged box as a markdown quote, so a passage from
+     an imported paper can be pasted straight into the write pane. */
+  async function quotePdfText(rect) {
+    const { text } = extractPdfTextInBounds(rect) || {};
+    const clean = String(text || "")
+      .replace(/(\w)-\n(\w)/g, "$1$2")
+      .replace(/\s*\n\s*/g, " ")
+      .replace(/\s{2,}/g, " ")
+      .trim();
+    if (!clean) {
+      notify("No selectable text there — drag over text on a PDF page");
+      return;
+    }
+    const copied = await copyText(`> ${clean}`);
+    notify(copied ? "Quote copied — paste it into the write pane" : "Could not copy the quote");
+  }
+
   function extractPdfTextInBounds(rawBounds) {
     if (!rawBounds) return null;
     const padY = Math.max(16, (rawBounds.h < 12 ? 16 : 6));
@@ -5325,9 +5345,10 @@ export function mountCanvas(opts = {}) {
       return;
     }
 
-    if (state.tool === "ai") {
+    if (state.tool === "ai" || state.tool === "quote") {
       state.action = {
         kind: "ai-select",
+        quote: state.tool === "quote",
         start: { x: p.x, y: p.y },
         current: { x: p.x, y: p.y },
       };
@@ -5575,9 +5596,14 @@ export function mountCanvas(opts = {}) {
           rect = { x: hb.x, y: hb.y, w: hb.w, h: hb.h };
         }
       }
-      activeAiHighlight = extractPdfTextInBounds(rect) || { bounds: rect, text: "", page: null };
-      triggerAiExplain();
-      setTool("select");
+      if (a.quote) {
+        quotePdfText(rect);
+        setTool("select");
+      } else {
+        activeAiHighlight = extractPdfTextInBounds(rect) || { bounds: rect, text: "", page: null };
+        triggerAiExplain();
+        setTool("select");
+      }
     } else if (a?.kind === "export") {
       if (state.exportRect && state.exportRect.w >= 8 && state.exportRect.h >= 8) {
         showExportPanel();
@@ -5789,7 +5815,7 @@ export function mountCanvas(opts = {}) {
         closeAiExplainCard();
       } else if (abortGesture()) {
         /* The in-flight shape/arrow is gone and the select tool is back. */
-      } else if (state.tool === "ai") {
+      } else if (state.tool === "ai" || state.tool === "quote") {
         setTool("select");
       } else if (state.exportMode) {
         cancelExport();
