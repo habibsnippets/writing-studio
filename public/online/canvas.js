@@ -4968,7 +4968,10 @@ export function mountCanvas(opts = {}) {
         }),
       });
 
-      const data = await res.json();
+      if (res.status === 404 || res.status === 405) {
+        throw new Error("AI Explain is not available in the online studio yet.");
+      }
+      const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.ok) throw new Error(data.error || "AI explanation failed");
 
       el.aiCardLoading.hidden = true;
