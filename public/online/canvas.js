@@ -12,6 +12,7 @@
    ============================================================ */
 
 import { STICKERS, STICKER_CATEGORIES, stickerDataUrl } from "../stickers.js";
+import { mathFromClipboard } from "../math-paste.js";
 import { currentTheme, normalizeThemeOrigin, paintForTheme, themedColor, themedStroke } from "../theme-colors.js";
 import { kvGet, kvSet, kvRemove, putImageBlob, getImageBlob } from "./store.js";
 
@@ -1484,58 +1485,6 @@ export function mountCanvas(opts = {}) {
   /* --- pasted equations -------------------------------------- */
 
   const MATH_RE = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?:^|[^\\$])\$(?![\s$])[^\n$]+?(?<![\s\\])\$(?![\d$])/;
-
-  /* A rendered equation copied from a paper or a webpage usually carries its
-     LaTeX in a MathML/KaTeX annotation, while the plain-text flavour is just
-     the visual glyphs. Recover the annotation so pasting on the canvas can
-     draw the real equation instead of a line of broken symbols. */
-  function escapeTexText(text) {
-    return String(text || "").replace(/[\\{}$%&#_^~]/g, (ch) => `\\${ch}`);
-  }
-
-  function texFromMathHtml(html) {
-    if (!html || !/(?:application\/x-tex|application\/x-latex|<math\b|\bkatex\b|mjx-container)/i.test(html)) return "";
-    const doc = new DOMParser().parseFromString(html, "text/html");
-    const found = [];
-    const seen = new Set();
-    const add = (tex, display) => {
-      tex = String(tex || "").trim();
-      if (!tex) return;
-      const key = `${display ? "block" : "inline"}\u0000${tex}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      found.push({ tex, display });
-    };
-
-    for (const node of doc.querySelectorAll('annotation[encoding="application/x-tex"], annotation[encoding="application/x-latex"]')) {
-      const math = node.closest("math");
-      const display = !!node.closest(".katex-display, .math-block, [display=\"true\"]") || math?.getAttribute("display") === "block";
-      add(node.textContent, display);
-    }
-
-    if (!found.length) {
-      for (const math of doc.querySelectorAll("math[alttext]")) {
-        add(math.getAttribute("alttext"), math.getAttribute("display") === "block");
-      }
-    }
-
-    if (!found.length) {
-      for (const math of doc.querySelectorAll("math")) {
-        add(`\\text{${escapeTexText(math.textContent.replace(/\s+/g, " ").trim())}}`, math.getAttribute("display") === "block");
-      }
-    }
-
-    if (!found.length) return "";
-    return found
-      .map((item) => (item.display ? `$$${item.tex}$$` : `$${item.tex}$`))
-      .join(found.every((item) => !item.display) ? " " : "\n\n");
-  }
-
-  function mathFromClipboard(data) {
-    const plain = (data?.getData("text/plain") || "").trim();
-    if (MATH_RE.test(plain) || plain.length > 600) return "";
-    return texFromMathHtml(data?.getData("text/html") || "");
-  }
 
   /* "Copy for draw" tags the clipboard with this custom type so a later
      paste onto the canvas is recognised as canvas-ready output, even when

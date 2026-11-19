@@ -7,6 +7,7 @@
    ============================================================ */
 
 import { mountCanvas } from "./canvas.js";
+import { mathFromClipboard } from "../math-paste.js";
 import { kvGet, kvSet } from "./store.js";
 
 /* --- dom ---------------------------------------------------- */
@@ -155,12 +156,15 @@ function mathHtml(expr) {
   else if (/^\$[\s\S]*\$$/.test(expr)) tex = expr.slice(1, -1);
   if (!window.katex?.renderToString || !tex.trim()) return escapeHtml(expr);
   try {
-    return window.katex.renderToString(tex, {
+    const rendered = window.katex.renderToString(tex, {
       displayMode: display,
       throwOnError: false,
       strict: "ignore",
-      output: "html",
+      /* MathML keeps a copyable source annotation; data-tex is a second
+         copy for browsers that omit the hidden MathML from the clipboard. */
+      output: "htmlAndMathml",
     });
+    return rendered.replace('<span class="katex"', `<span class="katex" data-tex="${escapeHtml(tex)}"`);
   } catch {
     return `<code>${escapeHtml(expr)}</code>`;
   }
@@ -592,57 +596,6 @@ function readAsDataUrl(file) {
     reader.onerror = () => reject(new Error("Could not read the pasted image"));
     reader.readAsDataURL(file);
   });
-}
-
-/* A rendered equation on a webpage carries its LaTeX in a MathML/KaTeX
-   annotation. Recover it so the note receives $…$ / $$…$$ and the preview
-   can typeset it, instead of the unicode glyphs the browser copies. */
-function escapeTexText(text) {
-  return String(text || "").replace(/[\\{}$%&#_^~]/g, (ch) => `\\${ch}`);
-}
-
-function texFromMathHtml(html) {
-  if (!html || !/(?:application\/x-tex|application\/x-latex|<math\b|\bkatex\b|mjx-container)/i.test(html)) return "";
-  const doc = new DOMParser().parseFromString(html, "text/html");
-  const found = [];
-  const seen = new Set();
-  const add = (tex, display) => {
-    tex = String(tex || "").trim();
-    if (!tex) return;
-    const key = `${display ? "block" : "inline"}\u0000${tex}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    found.push({ tex, display });
-  };
-
-  for (const node of doc.querySelectorAll('annotation[encoding="application/x-tex"], annotation[encoding="application/x-latex"]')) {
-    const math = node.closest("math");
-    const display = !!node.closest(".katex-display, .math-block, [display=\"true\"]") || math?.getAttribute("display") === "block";
-    add(node.textContent, display);
-  }
-
-  if (!found.length) {
-    for (const math of doc.querySelectorAll("math[alttext]")) {
-      add(math.getAttribute("alttext"), math.getAttribute("display") === "block");
-    }
-  }
-
-  if (!found.length) {
-    for (const math of doc.querySelectorAll("math")) {
-      add(`\\text{${escapeTexText(math.textContent.replace(/\s+/g, " ").trim())}}`, math.getAttribute("display") === "block");
-    }
-  }
-
-  if (!found.length) return "";
-  return found
-    .map((item) => (item.display ? `$$${item.tex}$$` : `$${item.tex}$`))
-    .join(found.every((item) => !item.display) ? " " : "\n\n");
-}
-
-function mathFromClipboard(data) {
-  const plain = (data?.getData("text/plain") || "").trim();
-  if (/\$|\\\(|\\\[/.test(plain) || plain.length > 600) return "";
-  return texFromMathHtml(data?.getData("text/html") || "");
 }
 
 /* The canvas copies an inline SVG data URL so it works in other editors.
