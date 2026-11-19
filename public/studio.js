@@ -1623,6 +1623,96 @@ async function uploadBlob(blob, filename = "image.png") {
   return data;
 }
 
+/* Copy SVG puts an inline data URL on the clipboard so it works in any
+   Markdown editor. Inside the studio we turn that into a normal asset
+   instead, so the write pane keeps a short one-line image reference. */
+function inlineSvgFromPaste(data) {
+  if (!data?.getData) return "";
+  const html = data.getData("text/html") || "";
+  const text = (data.getData("text/plain") || "").trim();
+  const htmlMatch = html.match(/<img\b[^>]*\bsrc=["'](data:image\/svg\+xml[^"']*)["']/i);
+  const textMatch = text.match(/!\[[^\]]*\]\((data:image\/svg\+xml[^)]+)\)/i)
+    || text.match(/^(data:image\/svg\+xml\S+)$/i);
+  return (htmlMatch?.[1] || textMatch?.[1] || "").replace(/&amp;/g, "&");
+}
+
+/* A rendered equation on a webpage carries its LaTeX in a MathML/KaTeX
+   annotation. Recover it so the write pane receives $…$ / $$…$$ instead of
+   the unicode glyphs, which the preview can then typeset. */
+function escapeTexText(text) {
+  return String(text || "").replace(/[\\{}$%&#_^~]/g, (ch) => `\\${ch}`);
+}
+
+function texFromMathHtml(html) {
+  if (!html || !/(?:application\/x-tex|application\/x-latex|<math\b|\bkatex\b|mjx-container)/i.test(html)) return "";
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const found = [];
+  const seen = new Set();
+  const add = (tex, display) => {
+    tex = String(tex || "").trim();
+    if (!tex) return;
+    const key = `${display ? "block" : "inline"}\u0000${tex}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push({ tex, display });
+  };
+
+  for (const node of doc.querySelectorAll('annotation[encoding="application/x-tex"], annotation[encoding="application/x-latex"]')) {
+    const math = node.closest("math");
+    const display = !!node.closest(".katex-display, .math-block, [display=\"true\"]") || math?.getAttribute("display") === "block";
+    add(node.textContent, display);
+  }
+
+  if (!found.length) {
+    for (const math of doc.querySelectorAll("math[alttext]")) {
+      add(math.getAttribute("alttext"), math.getAttribute("display") === "block");
+    }
+  }
+
+  if (!found.length) {
+    for (const math of doc.querySelectorAll("math")) {
+      add(`\\text{${escapeTexText(math.textContent.replace(/\s+/g, " ").trim())}}`, math.getAttribute("display") === "block");
+    }
+  }
+
+  if (!found.length) return "";
+  return found
+    .map((item) => (item.display ? `$$${item.tex}$$` : `$${item.tex}$`))
+    .join(found.every((item) => !item.display) ? " " : "\n\n");
+}
+
+function mathFromClipboard(data) {
+  const plain = (data?.getData("text/plain") || "").trim();
+  if (/\$|\\\(|\\\[/.test(plain) || plain.length > 600) return "";
+  return texFromMathHtml(data?.getData("text/html") || "");
+}
+
+function dataUrlToBlob(dataUrl) {
+  const comma = dataUrl.indexOf(",");
+  if (comma < 0) throw new Error("The pasted SVG is not a valid data URL");
+  const header = dataUrl.slice(5, comma);
+  const payload = dataUrl.slice(comma + 1);
+  const type = header.split(";")[0] || "image/svg+xml";
+  if (/;base64/i.test(header)) {
+    const binary = atob(payload);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type });
+  }
+  return new Blob([decodeURIComponent(payload)], { type });
+}
+
+async function insertSvgData(dataUrl) {
+  try {
+    el.savedState.textContent = "uploading diagram…";
+    const data = await uploadBlob(dataUrlToBlob(dataUrl), "diagram.svg");
+    block(`![diagram](${data.path})`);
+    toast(`Added ${data.name} · ${Math.round(data.bytes / 1024)} KB`);
+  } catch (err) {
+    showBanner("error", `<strong>SVG upload failed.</strong> ${escapeHtml(err.message)}`);
+  }
+}
+
 async function insertImage(file) {
   if (!file.type.startsWith("image/")) return toast("That is not an image");
 
@@ -1678,6 +1768,21 @@ el.editor.addEventListener("paste", (event) => {
   if (file) {
     event.preventDefault();
     insertImage(file);
+    return;
+  }
+
+  const inlineSvg = inlineSvgFromPaste(event.clipboardData);
+  if (inlineSvg) {
+    event.preventDefault();
+    insertSvgData(inlineSvg);
+    return;
+  }
+
+  const mathMd = mathFromClipboard(event.clipboardData);
+  if (mathMd) {
+    event.preventDefault();
+    if (mathMd.startsWith("$$") || mathMd.includes("\n\n")) block(mathMd);
+    else insert(mathMd);
     return;
   }
 

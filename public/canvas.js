@@ -12,6 +12,7 @@
    ============================================================ */
 
 import { STICKERS, STICKER_CATEGORIES, stickerDataUrl } from "./stickers.js";
+import { currentTheme, normalizeThemeOrigin, paintForTheme, themedColor, themedStroke } from "./theme-colors.js";
 
 const MIN_ZOOM = 0.2;
 const MAX_ZOOM = 4;
@@ -752,6 +753,8 @@ function blankElement(type, x, y, w = 0, h = 0, style = {}) {
     x, y, w, h,
     stroke: style.stroke,
     fill: style.fill,
+    strokeTheme: normalizeThemeOrigin(style.strokeTheme),
+    fillTheme: normalizeThemeOrigin(style.fillTheme),
     fillStyle: style.fillStyle,
     strokeWidth: style.strokeWidth,
     strokeStyle: style.strokeStyle,
@@ -922,6 +925,10 @@ export function mountCanvas(opts = {}) {
     style: {
       stroke: "#1e1e1e",
       fill: "#a5d8ff",
+      /* The default ink is a light-theme colour. Keeping its origin fixed
+         means it paints white when the studio is dark. */
+      strokeTheme: "light",
+      fillTheme: "light",
       fillStyle: "none",
       pathStyle: "sharp",
       curve: false,
@@ -1516,6 +1523,59 @@ export function mountCanvas(opts = {}) {
   /* --- pasted equations -------------------------------------- */
 
   const MATH_RE = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?:^|[^\\$])\$(?![\s$])[^\n$]+?(?<![\s\\])\$(?![\d$])/;
+
+  /* A rendered equation copied from a paper or a webpage usually carries its
+     LaTeX in a MathML/KaTeX annotation, while the plain-text flavour is just
+     the visual glyphs. Recover the annotation so pasting on the canvas can
+     draw the real equation instead of a line of broken symbols. */
+  function escapeTexText(text) {
+    return String(text || "").replace(/[\\{}$%&#_^~]/g, (ch) => `\\${ch}`);
+  }
+
+  function texFromMathHtml(html) {
+    if (!html || !/(?:application\/x-tex|application\/x-latex|<math\b|\bkatex\b|mjx-container)/i.test(html)) return "";
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const found = [];
+    const seen = new Set();
+    const add = (tex, display) => {
+      tex = String(tex || "").trim();
+      if (!tex) return;
+      const key = `${display ? "block" : "inline"}\u0000${tex}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      found.push({ tex, display });
+    };
+
+    for (const node of doc.querySelectorAll('annotation[encoding="application/x-tex"], annotation[encoding="application/x-latex"]')) {
+      const math = node.closest("math");
+      const display = !!node.closest(".katex-display, .math-block, [display=\"true\"]") || math?.getAttribute("display") === "block";
+      add(node.textContent, display);
+    }
+
+    if (!found.length) {
+      for (const math of doc.querySelectorAll("math[alttext]")) {
+        add(math.getAttribute("alttext"), math.getAttribute("display") === "block");
+      }
+    }
+
+    if (!found.length) {
+      for (const math of doc.querySelectorAll("math")) {
+        add(`\\text{${escapeTexText(math.textContent.replace(/\s+/g, " ").trim())}}`, math.getAttribute("display") === "block");
+      }
+    }
+
+    if (!found.length) return "";
+    return found
+      .map((item) => (item.display ? `$$${item.tex}$$` : `$${item.tex}$`))
+      .join(found.every((item) => !item.display) ? " " : "\n\n");
+  }
+
+  function mathFromClipboard(data) {
+    const plain = (data?.getData("text/plain") || "").trim();
+    if (MATH_RE.test(plain) || plain.length > 600) return "";
+    return texFromMathHtml(data?.getData("text/html") || "");
+  }
+
   /* "Copy for draw" tags the clipboard with this custom type so a later
      paste onto the canvas is recognised as canvas-ready output, even when
      the selection contained no maths at all. */
@@ -1615,7 +1675,8 @@ export function mountCanvas(opts = {}) {
       const fontSize = state.style?.fontSize || 20;
       const fontFamily = state.style?.fontFamily || "sans";
       const stroke = state.style?.stroke || "#1e1e1e";
-      const { src, naturalW, naturalH } = await mathTextToImage(text, stroke, { fontSize, fontFamily });
+      const paintStroke = themedColor(stroke, state.style?.strokeTheme);
+      const { src, naturalW, naturalH } = await mathTextToImage(text, paintStroke, { fontSize, fontFamily });
       if (state.editingId) commitText();
       const { w: vw, h: vh } = stageSize();
       const item = blankElement("text", wx(vw / 2) - naturalW / 2, wy(vh / 2) - naturalH / 2, 0, 0, state.style);
@@ -2188,6 +2249,8 @@ export function mountCanvas(opts = {}) {
        connectors used to know only "curved or not" plus a single implied
        arrowhead. Bring both shapes of old data up to date. */
     for (const item of state.elements) {
+      item.strokeTheme = normalizeThemeOrigin(item.strokeTheme);
+      item.fillTheme = normalizeThemeOrigin(item.fillTheme);
       if (item.type === "text") refreshTextSize(item);
       if (item.type === "line" || item.type === "arrow") {
         item.pathStyle = pathStyleOf(item);
@@ -2203,6 +2266,8 @@ export function mountCanvas(opts = {}) {
       ? { x: v.x, y: v.y, zoom: clamp(v.zoom, MIN_ZOOM, MAX_ZOOM) }
       : { x: 0, y: 0, zoom: 1 };
     if (data?.style) state.style = { ...state.style, ...data.style };
+    state.style.strokeTheme = normalizeThemeOrigin(state.style.strokeTheme);
+    state.style.fillTheme = normalizeThemeOrigin(state.style.fillTheme);
 
     state.selected.clear();
     state.action = null;
@@ -2905,7 +2970,7 @@ export function mountCanvas(opts = {}) {
      those change it is re-rendered in the background. */
   const richCache = new Map();
   const richPending = new Map();
-  const richKey = (item) => [item.text, item.fontSize, item.fontFamily, item.stroke].join("\u0001");
+  const richKey = (item) => [item.text, item.fontSize, item.fontFamily, themedStroke(item)].join("\u0001");
 
   function ensureRichRender(item) {
     const key = richKey(item);
@@ -2965,14 +3030,17 @@ export function mountCanvas(opts = {}) {
   }
 
   function drawElement(g, item, opts = {}) {
+    /* Resolve the theme colours on a copy. Every primitive below still reads
+       stroke/fill, but the saved scene keeps the authored values. */
+    const paint = paintForTheme(item, opts.theme);
     g.save();
-    g.globalAlpha = clamp(item.opacity ?? 1, 0, 1);
-    if (item.type === "text") drawText(g, item);
-    else if (item.type === "image") drawImageElement(g, item);
-    else if (item.type === "pen") drawPen(g, item, opts);
-    else if (item.type === "highlight") drawHighlight(g, item);
-    else if (item.type === "line" || item.type === "arrow") drawLinear(g, item, opts);
-    else drawBox(g, item, opts);
+    g.globalAlpha = clamp(paint.opacity ?? 1, 0, 1);
+    if (paint.type === "text") drawText(g, paint);
+    else if (paint.type === "image") drawImageElement(g, paint);
+    else if (paint.type === "pen") drawPen(g, paint, opts);
+    else if (paint.type === "highlight") drawHighlight(g, paint);
+    else if (paint.type === "line" || paint.type === "arrow") drawLinear(g, paint, opts);
+    else drawBox(g, paint, opts);
     g.restore();
   }
 
@@ -3171,7 +3239,7 @@ export function mountCanvas(opts = {}) {
   }
 
   function updateHint() {
-    let text = "Drag to draw · Drop or paste an image or PDF · Space to pan · V R D O L A P K T E ⇧H X pick a tool";
+    let text = "Drag to draw · Drop or paste an image or PDF · Space to pan · V R D O L A P K T E ⇧H X pick a tool · Alt-click overlapping elements";
     if (state.pending) {
       text = "Click to place the far end · drop it on a shape to connect · Esc to cancel";
     } else if (state.tool === "ai") {
@@ -3359,23 +3427,40 @@ export function mountCanvas(opts = {}) {
     );
   }
 
-  /* Text wins over anything drawn around it. A frame is hit anywhere inside
-     its bounds, so a box drawn after a label would always be the topmost
-     hit and the label inside could never be selected, moved or edited again.
-     The frame stays pickable anywhere else inside it or on its rim. A label
-     that an opaque shape or image covers stays out of the way, so the
-     visible element keeps the click. */
+  /* Text wins over anything drawn around it. A transparent frame also lets
+     clicks through to the elements inside it; its rim stays pickable, and
+     the frame itself is the fallback when the interior is empty. This is
+     what makes a small shape or label inside a larger box selectable even
+     when the box was drawn afterwards. An opaque shape or image keeps the
+     click because it hides whatever sits beneath it. */
   function hitElementAt(x, y) {
     const tol = 6 / state.view.zoom;
-    let topmost = null;
+    let fallback = null;
     for (let i = state.elements.length - 1; i >= 0; i--) {
       const item = state.elements[i];
       const isText = item.type === "text";
       if (!(isText ? textHit(item, x, y) : hitTest(item, x, y, tol))) continue;
-      if (isText && !(topmost && paintsOver(topmost))) return item;
-      if (!topmost) topmost = item;
+      if (isText) return item;
+      if (paintsOver(item)) return item;
+      if (!SHAPE_TOOLS.has(item.type) || nearOutline(item, x, y, tol)) return item;
+      /* Nested transparent frames: the smallest one is the most specific. */
+      if (!fallback || boundsOf(item).w * boundsOf(item).h < boundsOf(fallback).w * boundsOf(fallback).h) {
+        fallback = item;
+      }
     }
-    return topmost;
+    return fallback;
+  }
+
+  /* Every element under the point, topmost first. Alt-click uses this to
+     reach an element that is completely covered by another one. */
+  function hitStackAt(x, y) {
+    const tol = 6 / state.view.zoom;
+    const hits = [];
+    for (let i = state.elements.length - 1; i >= 0; i--) {
+      const item = state.elements[i];
+      if (item.type === "text" ? textHit(item, x, y) : hitTest(item, x, y, tol)) hits.push(item);
+    }
+    return hits;
   }
 
   /* Like hitElementAt, but only shapes and only their rim, which is what the
@@ -3984,7 +4069,7 @@ export function mountCanvas(opts = {}) {
     ta.style.top = `${sy(item.y)}px`;
     ta.style.font = `${item.fontSize * z}px ${fontFor(item)}`;
     ta.style.lineHeight = "1.25";
-    ta.style.color = item.stroke;
+    ta.style.color = themedStroke(item);
     ta.style.textAlign = item.textAlign || "left";
     autoGrowText();
   }
@@ -4344,17 +4429,29 @@ export function mountCanvas(opts = {}) {
     const styles = [];
     const paths = [];
     items.forEach((item, index) => {
-      const d = svgPathData(item, rect);
-      if (!d) return;
       const period = flowDashPeriod(item);
       const keyframes = `flow${index}`;
-      styles.push(`@keyframes ${keyframes}{to{stroke-dashoffset:-${period.toFixed(2)}}}`);
-      paths.push(
-        `<path class="flow-line" d="${d}" fill="none" stroke="${escapeHtml(item.stroke || "#1e1e1e")}" ` +
+      const common = `class="flow-line" fill="none" stroke="${escapeHtml(themedStroke(item) || "#1e1e1e")}" ` +
         `stroke-width="${Math.max(0.5, item.strokeWidth)}" stroke-linecap="round" ` +
         `stroke-linejoin="round" stroke-dasharray="${flowDashArray(item)}" opacity="${clamp(item.opacity ?? 1, 0, 1)}" ` +
-        `style="animation:${keyframes} ${FLOW_PERIOD}ms linear infinite"/>`
-      );
+        `style="animation:${keyframes} ${FLOW_PERIOD}ms linear infinite"`;
+      let shape = "";
+      if (item.type === "ellipse") {
+        /* A native ellipse keeps the dash pattern evenly spaced around the
+           whole outline; the sampled path is only needed for irregular
+           shapes and can leave a visibly frozen seam on some browsers. */
+        const cx = Math.round((item.x + item.w / 2 - rect.x) * 100) / 100;
+        const cy = Math.round((item.y + item.h / 2 - rect.y) * 100) / 100;
+        const rx = Math.round(Math.max(0.01, item.w / 2) * 100) / 100;
+        const ry = Math.round(Math.max(0.01, item.h / 2) * 100) / 100;
+        shape = `<ellipse ${common} cx="${cx}" cy="${cy}" rx="${rx}" ry="${ry}"/>`;
+      } else {
+        const d = svgPathData(item, rect);
+        if (!d) return;
+        shape = `<path ${common} d="${d}"/>`;
+      }
+      styles.push(`@keyframes ${keyframes}{to{stroke-dashoffset:-${period.toFixed(2)}}}`);
+      paths.push(shape);
     });
 
     const w = Math.max(1, rect.w);
@@ -5307,7 +5404,12 @@ export function mountCanvas(opts = {}) {
       return;
     }
 
-    const hit = hitElementAt(p.x, p.y);
+    let hit = hitElementAt(p.x, p.y);
+    if (hit && event.altKey && !event.shiftKey) {
+      const hits = hitStackAt(p.x, p.y);
+      const at = hits.findIndex((item) => item.id === hit.id);
+      hit = hits[(at + 1) % hits.length] || hit;
+    }
     if (hit) {
       if (event.shiftKey) {
         if (state.selected.has(hit.id)) state.selected.delete(hit.id);
@@ -5818,6 +5920,13 @@ export function mountCanvas(opts = {}) {
       return;
     }
 
+    const mathText = mathFromClipboard(event.clipboardData);
+    if (mathText) {
+      event.preventDefault();
+      pasteMathText(mathText);
+      return;
+    }
+
     if (text && MATH_RE.test(text)) {
       event.preventDefault();
       pasteMathText(text);
@@ -6006,13 +6115,22 @@ export function mountCanvas(opts = {}) {
   }
 
   function applyStyle(patch, { commit = true, live = false } = {}) {
+    const origin = currentTheme();
     Object.assign(state.style, patch);
+    if ("stroke" in patch) state.style.strokeTheme = origin;
+    if ("fill" in patch) state.style.fillTheme = origin;
     if ("opacity" in patch) state.style.opacity = clamp(patch.opacity, 0.1, 1);
 
     const items = selected();
     for (const item of items) {
-      if ("stroke" in patch) item.stroke = patch.stroke;
-      if ("fill" in patch) item.fill = patch.fill;
+      if ("stroke" in patch) {
+        item.stroke = patch.stroke;
+        item.strokeTheme = origin;
+      }
+      if ("fill" in patch) {
+        item.fill = patch.fill;
+        item.fillTheme = origin;
+      }
       if ("fillStyle" in patch) item.fillStyle = patch.fillStyle;
       if ("strokeWidth" in patch) item.strokeWidth = patch.strokeWidth;
       if ("strokeStyle" in patch) item.strokeStyle = patch.strokeStyle;
@@ -6178,7 +6296,11 @@ export function mountCanvas(opts = {}) {
     el.exportInsert.addEventListener("click", insertExport);
     el.exportRetake.addEventListener("click", retakeExport);
     el.exportCancel.addEventListener("click", cancelExport);
-    window.addEventListener("themechange", () => render());
+    window.addEventListener("themechange", () => {
+      const editing = state.elements.find((item) => item.id === state.editingId);
+      if (editing) positionTextEditor(editing);
+      render();
+    });
     document.addEventListener("visibilitychange", () => {
       if (!state.isOpen) return;
       if (document.visibilityState === "visible") render();

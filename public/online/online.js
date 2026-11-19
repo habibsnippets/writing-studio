@@ -144,12 +144,40 @@ function safeUrl(raw) {
 
 /* --- markdown ----------------------------------------------- */
 
+const INLINE_MATH_RE = /\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)|(?<![\\$])\$(?![\s$])[^\n$]+?(?<![\s\\])\$(?![\d$])/g;
+
+function mathHtml(expr) {
+  const display = expr.startsWith("$$") || expr.startsWith("\\[");
+  let tex = expr;
+  if (/^\$\$[\s\S]*\$\$$/.test(expr)) tex = expr.slice(2, -2);
+  else if (/^\\\[[\s\S]*\\\]$/.test(expr)) tex = expr.slice(2, -2);
+  else if (/^\\\([\s\S]*\\\)$/.test(expr)) tex = expr.slice(2, -2);
+  else if (/^\$[\s\S]*\$$/.test(expr)) tex = expr.slice(1, -1);
+  if (!window.katex?.renderToString || !tex.trim()) return escapeHtml(expr);
+  try {
+    return window.katex.renderToString(tex, {
+      displayMode: display,
+      throwOnError: false,
+      strict: "ignore",
+      output: "html",
+    });
+  } catch {
+    return `<code>${escapeHtml(expr)}</code>`;
+  }
+}
+
 function inlineMd(raw, imageUrl = (url) => url) {
   const codes = [];
-  let text = escapeHtml(raw).replace(/`([^`]+)`/g, (_, code) => {
+  const maths = [];
+  let text = String(raw).replace(/`([^`]+)`/g, (_, code) => {
     codes.push(code);
     return `\u0000${codes.length - 1}\u0000`;
   });
+  text = text.replace(INLINE_MATH_RE, (expr) => {
+    maths.push(expr);
+    return `\u0001${maths.length - 1}\u0001`;
+  });
+  text = escapeHtml(text);
 
   text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g,
     (_, alt, url) => `<img src="${safeUrl(imageUrl(url))}" alt="${escapeHtml(alt)}">`);
@@ -161,6 +189,7 @@ function inlineMd(raw, imageUrl = (url) => url) {
   text = text.replace(/(^|[\s(])_([^_\n]+)_/g, "$1<em>$2</em>");
   text = text.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
   text = text.replace(/\u0000(\d+)\u0000/g, (_, index) => `<code>${escapeHtml(codes[Number(index)])}</code>`);
+  text = text.replace(/\u0001(\d+)\u0001/g, (_, index) => mathHtml(maths[Number(index)]));
   return text;
 }
 
@@ -181,6 +210,26 @@ function renderMarkdown(source, imageUrl = (url) => url) {
     const line = lines[i];
 
     if (!line.trim()) { i += 1; continue; }
+
+    /* Display maths can span lines, so collect it before paragraph parsing. */
+    if (/^\s*\$\$/.test(line)) {
+      let tex = line.replace(/^\s*\$\$/, "");
+      i += 1;
+      if (/\$\$\s*$/.test(tex)) {
+        tex = tex.replace(/\$\$\s*$/, "");
+      } else {
+        const parts = [tex];
+        while (i < lines.length && !/\$\$\s*$/.test(lines[i])) parts.push(lines[i++]);
+        if (i < lines.length) {
+          parts.push(lines[i].replace(/\$\$\s*$/, ""));
+          i += 1;
+        }
+        tex = parts.join("\n");
+      }
+      tex = tex.trim();
+      out.push(tex ? `<div class="math-block">${mathHtml(`$$${tex}$$`)}</div>` : "");
+      continue;
+    }
 
     const fence = line.match(/^\s*```+\s*([\w-]*)\s*$/);
     if (fence) {
@@ -387,7 +436,7 @@ function renderList() {
 
 /* Pasted diagrams live in the tab as data URLs, but the note body keeps a
    short token so the textarea stays readable. */
-const IMAGE_TOKEN = /^note-image-(\d+)\.png$/;
+const IMAGE_TOKEN = /^note-image-(\d+)\.(?:png|svg)$/;
 
 function imageResolver(note) {
   return (url) => {
@@ -545,11 +594,77 @@ function readAsDataUrl(file) {
   });
 }
 
+/* A rendered equation on a webpage carries its LaTeX in a MathML/KaTeX
+   annotation. Recover it so the note receives $…$ / $$…$$ and the preview
+   can typeset it, instead of the unicode glyphs the browser copies. */
+function escapeTexText(text) {
+  return String(text || "").replace(/[\\{}$%&#_^~]/g, (ch) => `\\${ch}`);
+}
+
+function texFromMathHtml(html) {
+  if (!html || !/(?:application\/x-tex|application\/x-latex|<math\b|\bkatex\b|mjx-container)/i.test(html)) return "";
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  const found = [];
+  const seen = new Set();
+  const add = (tex, display) => {
+    tex = String(tex || "").trim();
+    if (!tex) return;
+    const key = `${display ? "block" : "inline"}\u0000${tex}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    found.push({ tex, display });
+  };
+
+  for (const node of doc.querySelectorAll('annotation[encoding="application/x-tex"], annotation[encoding="application/x-latex"]')) {
+    const math = node.closest("math");
+    const display = !!node.closest(".katex-display, .math-block, [display=\"true\"]") || math?.getAttribute("display") === "block";
+    add(node.textContent, display);
+  }
+
+  if (!found.length) {
+    for (const math of doc.querySelectorAll("math[alttext]")) {
+      add(math.getAttribute("alttext"), math.getAttribute("display") === "block");
+    }
+  }
+
+  if (!found.length) {
+    for (const math of doc.querySelectorAll("math")) {
+      add(`\\text{${escapeTexText(math.textContent.replace(/\s+/g, " ").trim())}}`, math.getAttribute("display") === "block");
+    }
+  }
+
+  if (!found.length) return "";
+  return found
+    .map((item) => (item.display ? `$$${item.tex}$$` : `$${item.tex}$`))
+    .join(found.every((item) => !item.display) ? " " : "\n\n");
+}
+
+function mathFromClipboard(data) {
+  const plain = (data?.getData("text/plain") || "").trim();
+  if (/\$|\\\(|\\\[/.test(plain) || plain.length > 600) return "";
+  return texFromMathHtml(data?.getData("text/html") || "");
+}
+
+/* The canvas copies an inline SVG data URL so it works in other editors.
+   Here we keep that data in the note's image store and leave only a short
+   token in the textarea, so the full SVG never fills the write pane. */
+function inlineSvgFromPaste(data) {
+  if (!data?.getData) return "";
+  const html = data.getData("text/html") || "";
+  const text = (data.getData("text/plain") || "").trim();
+  const htmlMatch = html.match(/<img\b[^>]*\bsrc=["'](data:image\/svg\+xml[^"']*)["']/i);
+  const textMatch = text.match(/!\[[^\]]*\]\((data:image\/svg\+xml[^)]+)\)/i)
+    || text.match(/^(data:image\/svg\+xml\S+)$/i);
+  return (htmlMatch?.[1] || textMatch?.[1] || "").replace(/&amp;/g, "&");
+}
+
 noteBody.addEventListener("paste", async (event) => {
   const note = activeNote();
   if (!note) return;
   const file = imageFromClipboard(event.clipboardData);
-  if (!file) return;
+  const inlineSvg = file ? "" : inlineSvgFromPaste(event.clipboardData);
+  const mathMd = file || inlineSvg ? "" : mathFromClipboard(event.clipboardData);
+  if (!file && !inlineSvg && !mathMd) return;
 
   event.preventDefault();
   const start = noteBody.selectionStart;
@@ -557,12 +672,21 @@ noteBody.addEventListener("paste", async (event) => {
   const before = noteBody.value.slice(0, start);
   const lead = !before ? "" : before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
 
+  if (mathMd) {
+    noteBody.setRangeText(mathMd.includes("\n\n") ? `${lead}${mathMd}\n\n` : mathMd, start, end, "end");
+    noteBody.dispatchEvent(new Event("input", { bubbles: true }));
+    noteBody.focus();
+    toast("Equation pasted as LaTeX");
+    return;
+  }
+
   try {
-    const url = await readAsDataUrl(file);
+    const url = inlineSvg || await readAsDataUrl(file);
     if (activeNote() !== note) return;
     note.images = note.images || [];
     note.images.push(url);
-    const token = `note-image-${note.images.length}.png`;
+    const isSvg = !!inlineSvg || file?.type === "image/svg+xml";
+    const token = `note-image-${note.images.length}.${isSvg ? "svg" : "png"}`;
     noteBody.setRangeText(`${lead}![diagram](${token})\n\n`, start, end, "end");
     noteBody.dispatchEvent(new Event("input", { bubbles: true }));
     noteBody.focus();
@@ -588,7 +712,7 @@ downloadBtn.addEventListener("click", () => {
   const heading = note.title.trim();
   /* The saved file has to stand on its own, so tokens become data URLs. */
   const resolve = imageResolver(note);
-  const body = note.body.replace(/!\[([^\]]*)\]\((note-image-\d+\.png)\)/g, (match, alt, token) => {
+  const body = note.body.replace(/!\[([^\]]*)\]\((note-image-\d+\.(?:png|svg))\)/g, (match, alt, token) => {
     const stored = resolve(token);
     return stored === token ? match : `![${alt}](${stored})`;
   });
