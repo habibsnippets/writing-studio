@@ -231,6 +231,8 @@ code {
   letter-spacing: -0.01em;
 }
 
+.intro .desktop-coming { margin: 0 0 30px; }
+
 .desktop-coming-status {
   padding: 3px 8px;
   border: 1px solid var(--line);

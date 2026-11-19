@@ -585,13 +585,16 @@ writing-studio/
 ├── public/
 │   ├── assets/                # Logo, favicon, and brand images
 │   ├── fonts/                 # Virgil hand-drawn font and license
+│   ├── app.html               # Local studio shell
 │   ├── canvas.css
 │   ├── canvas.js              # Diagram and PDF annotation engine
-│   ├── index.html             # Studio shell
+│   ├── desktop.html           # writingstudio.in/desktop (desktop app coming soon)
+│   ├── index.html             # Online studio page (writingstudio.in root)
 │   ├── main.js                # Article runtime
 │   ├── studio.css
 │   ├── studio.js              # Studio client logic
-│   └── styles.css             # Article typography
+│   ├── styles.css             # Article typography
+│   └── web/                   # Online studio scripts, styles, and PDF.js
 ├── .gitattributes
 ├── .gitignore
 ├── .nvmrc
@@ -611,7 +614,7 @@ Writing Studio is a small Node.js HTTP server plus a browser application. There 
 ```text
 Browser (127.0.0.1:4321)
    │
-   ├── public/index.html + studio.js + canvas.js
+   ├── public/app.html + studio.js + canvas.js
    │
    ▼
 Node HTTP server (server.mjs)

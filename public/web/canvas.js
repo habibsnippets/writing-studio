@@ -36,7 +36,7 @@ const STICKER_PREFS_KEY = "writing-studio:stickers";
 const IMAGE_DB_PREFIX = "idb:";
 const STICKER_DRAG_TYPE = "application/x-writing-studio-sticker";
 
-const PDF_JS_ROOT = "/online/vendor/pdfjs/";
+const PDF_JS_ROOT = "/web/vendor/pdfjs/";
 const PDF_MAX_PAGES = 20;
 /* Papers over this size are fetched in pieces and imported at reduced quality. */
 const PDF_SMALL_BYTES = 4 * 1024 * 1024;

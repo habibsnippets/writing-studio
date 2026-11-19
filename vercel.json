@@ -7,6 +7,7 @@
     }
   },
   "redirects": [
+    { "source": "/online", "destination": "/", "permanent": true },
     { "source": "/app", "destination": "/", "permanent": false },
     { "source": "/app.html", "destination": "/", "permanent": false }
   ]

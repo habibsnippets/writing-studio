@@ -1233,16 +1233,23 @@ async function serveFile(res, filePath) {
 async function serveStatic(res, url) {
   let pathname = decodeURIComponent(url.pathname);
 
-  // 1. The desktop studio interface. The hosted build serves the marketing
-  //    page at index.html and the online studio at /online, so the local app
-  //    shell lives in app.html and is mapped onto the root here.
+  // 1. The desktop studio interface. The hosted build serves the online
+  //    studio at index.html and the desktop page at desktop.html, so the
+  //    local app shell lives in app.html and is mapped onto the root here.
   if (pathname === "/" || pathname === "/app" || pathname === "/app.html") {
     return serveFile(res, path.join(PUBLIC, "app.html"));
   }
 
-  // 2. The online studio, same route as writingstudio.in/online
+  // 2. The page that now describes the desktop app at writingstudio.in/desktop.
+  if (pathname === "/desktop" || pathname === "/desktop/") {
+    return serveFile(res, path.join(PUBLIC, "desktop.html"));
+  }
+
+  // 2b. The old online studio URL. Locally the online studio page itself is
+  //     served from index.html, so send there instead of the app shell.
   if (pathname === "/online" || pathname === "/online/") {
-    return serveFile(res, path.join(PUBLIC, "online", "index.html"));
+    res.writeHead(301, { location: "/index.html" });
+    return res.end();
   }
 
   // 3. Compatibility alias for /tools/studio/*

@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Desktop app — Writing Studio</title>
+<meta name="description" content="The native Writing Studio desktop app is coming soon. Until it ships, the online studio at writingstudio.in has the full writing and diagram experience.">
+<meta name="theme-color" content="#faf4e6">
+<link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://api.fontshare.com" crossorigin>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://api.fontshare.com/v2/css?f[]=satoshi@400,500,700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="site.css">
+</head>
+<body>
+
+<main class="page">
+
+  <header class="top">
+    <a class="wordmark" href="/">Writing Studio</a>
+    <nav class="top-nav" aria-label="Links">
+      <a href="/">Online studio</a>
+      <a href="https://github.com/habibsnippets/writing-studio">GitHub</a>
+    </nav>
+  </header>
+
+  <section class="intro" aria-labelledby="intro-title">
+    <div class="desktop-coming">
+      <span class="desktop-coming-label">Desktop App</span>
+      <span class="desktop-coming-status">Coming soon</span>
+    </div>
+
+    <h1 id="intro-title">A native Writing Studio is on its way.</h1>
+    <p class="lede">
+      The desktop app brings Writing Studio out of the browser tab: the same calm editor,
+      diagram canvas, PDF annotation, and private notes, wrapped in a native window for
+      Linux, macOS, and Windows — with your writing kept as plain files on your own disk.
+    </p>
+    <p class="lede">
+      It is still being built. Until it ships, the online studio is the full experience:
+      Markdown, the complete diagram canvas, and PDF annotation, all in one browser tab.
+    </p>
+
+    <p class="cta-row">
+      <a class="cta" href="/">Open the online studio</a>
+    </p>
+    <p class="note">
+      No install and no account. Notes and drawings are saved in this browser, on this device.
+    </p>
+  </section>
+
+  <section class="section" aria-labelledby="desktop-title">
+    <h2 id="desktop-title">What the desktop build adds</h2>
+    <p class="section-note">
+      A real folder on disk instead of browser storage, so a library can grow beyond one tab
+      and be opened by any editor. The local-first ideas stay the same: no account, no cloud,
+      no database, and no telemetry.
+    </p>
+    <div class="desktop-coming">
+      <span class="desktop-coming-label">Desktop App</span>
+      <span class="desktop-coming-status">Coming soon</span>
+    </div>
+  </section>
+
+  <section class="section" aria-labelledby="first-run-title">
+    <h2 id="first-run-title">The first start</h2>
+    <p class="section-note">
+      When it arrives, Writing Studio will create its store in the folder you chose and seed a
+      generic “Welcome to Writing Studio” article, so the studio opens with something to read.
+      Nothing is ever overwritten.
+    </p>
+    <ul class="folders">
+      <li><code>content/</code><span>your publishable local blog</span></li>
+      <li><code>data/notes/</code><span>your private note vault</span></li>
+      <li><code>dist/</code><span>generated static pages</span></li>
+    </ul>
+  </section>
+
+  <section class="section author" aria-labelledby="author-title">
+    <p class="author-label" id="author-title">Developed by</p>
+    <a class="author-link" href="https://habibsnippets.github.io/" target="_blank" rel="noopener noreferrer">habibsnippets</a>
+    <p class="note">More projects and writing at the portfolio.</p>
+  </section>
+
+</main>
+
+<footer class="footer">
+  <span>Writing Studio</span>
+  <span aria-hidden="true">·</span>
+  <a href="/">Online studio</a>
+  <span aria-hidden="true">·</span>
+  <a href="https://github.com/habibsnippets/writing-studio">GitHub</a>
+  <span aria-hidden="true">·</span>
+  <a href="https://github.com/habibsnippets/writing-studio/blob/main/LICENSE">MIT license</a>
+</footer>
+
+</body>
+</html>
