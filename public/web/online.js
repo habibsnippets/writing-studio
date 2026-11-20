@@ -701,6 +701,7 @@ const ann = {
   current: null,
   laser: [],
   laserSeq: 0,
+  hover: null,
   raf: 0,
   dpr: Math.min(window.devicePixelRatio || 1, 2.5),
   active: false,
@@ -764,7 +765,6 @@ function drawLaser(now = performance.now()) {
 
   clearCanvas(laserCtx, previewLaser);
   ann.laser = ann.laser.filter((point) => now - point.t <= LASER_LIFETIME);
-  if (!ann.laser.length) return;
 
   laserCtx.setTransform(ann.dpr, 0, 0, ann.dpr, 0, 0);
   laserCtx.lineCap = "round";
@@ -792,14 +792,24 @@ function drawLaser(now = performance.now()) {
     laserCtx.stroke();
   }
 
-  const head = ann.laser[ann.laser.length - 1];
-  const headFade = Math.max(0, 1 - (now - head.t) / LASER_LIFETIME);
+  /* Before the first stroke the dot sits under the pointer, so picking the
+     laser tool shows exactly where the beam will land. */
+  const last = ann.laser[ann.laser.length - 1];
+  const head = last || (ann.tool === "laser" ? ann.hover : null);
+  if (!head) return;
+
+  const headFade = last ? Math.max(0, 1 - (now - last.t) / LASER_LIFETIME) : 1;
+  laserCtx.fillStyle = `rgba(229, 72, 77, ${0.16 * headFade})`;
+  laserCtx.beginPath();
+  laserCtx.arc(head.x, head.y, 12, 0, Math.PI * 2);
+  laserCtx.fill();
+
   laserCtx.fillStyle = `rgba(255, 99, 99, ${0.9 * headFade})`;
   laserCtx.beginPath();
   laserCtx.arc(head.x, head.y, 5.5 * (0.5 + 0.5 * headFade), 0, Math.PI * 2);
   laserCtx.fill();
 
-  ann.raf = requestAnimationFrame((time) => drawLaser(time));
+  if (last) ann.raf = requestAnimationFrame((time) => drawLaser(time));
 }
 
 /* Both canvases cover the preview's scrollable content, so a stroke keeps
@@ -846,8 +856,10 @@ function setAnnotateTool(tool) {
   for (const button of presentBar.querySelectorAll("[data-ann]")) {
     button.setAttribute("aria-pressed", String(button.dataset.ann === ann.tool));
   }
+  ann.hover = null;
   previewLaser?.classList.toggle("is-drawing", previewFocusOn && ann.tool !== "pointer");
   previewLaser?.classList.toggle("is-laser", ann.tool === "laser");
+  drawLaser(performance.now());
 }
 
 function clearAnnotations() {
@@ -855,6 +867,7 @@ function clearAnnotations() {
   ann.current = null;
   ann.laser = [];
   ann.laserSeq = 0;
+  ann.hover = null;
   ann.active = false;
   ann.pointerId = null;
   if (ann.raf) {
@@ -878,6 +891,7 @@ previewLaser?.addEventListener("pointerdown", (event) => {
   ann.pointerId = event.pointerId;
 
   if (ann.tool === "laser") {
+    ann.hover = point;
     ann.laserSeq += 1;
     ann.laser = [{ ...point, t: performance.now(), stroke: ann.laserSeq }];
     if (!ann.raf) ann.raf = requestAnimationFrame((time) => drawLaser(time));
@@ -890,8 +904,16 @@ previewLaser?.addEventListener("pointerdown", (event) => {
 });
 
 previewLaser?.addEventListener("pointermove", (event) => {
-  if (!ann.active || event.pointerId !== ann.pointerId) return;
+  if (!previewFocusOn || ann.tool === "pointer") return;
   const point = annotationPoint(event);
+
+  if (ann.tool === "laser" && !ann.active) {
+    ann.hover = point;
+    if (!ann.raf) drawLaser(performance.now());
+    return;
+  }
+
+  if (!ann.active || event.pointerId !== ann.pointerId) return;
 
   if (ann.tool === "laser") {
     const last = ann.laser[ann.laser.length - 1];
@@ -910,6 +932,11 @@ previewLaser?.addEventListener("pointermove", (event) => {
 
 previewLaser?.addEventListener("pointerup", (event) => endAnnotationStroke(event));
 previewLaser?.addEventListener("pointercancel", (event) => endAnnotationStroke(event));
+previewLaser?.addEventListener("pointerleave", () => {
+  if (!ann.hover) return;
+  ann.hover = null;
+  if (!ann.active) drawLaser(performance.now());
+});
 
 presentBar.addEventListener("click", (event) => {
   const button = event.target.closest("[data-ann]");

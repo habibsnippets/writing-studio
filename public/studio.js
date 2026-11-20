@@ -74,6 +74,10 @@ const el = {
   focusModeLabel: $("focusModeLabel"),
   previewFocusBtn: $("previewFocusBtn"),
   previewFocusLabel: $("previewFocusLabel"),
+  presentBar: $("presentBar"),
+  previewExitBtn: $("previewExitBtn"),
+  annUndoBtn: $("annUndo"),
+  annClearBtn: $("annClear"),
   writeSurface: $("writeSurface"),
   drawSurface: $("drawSurface"),
   toolbar: $("toolbar"),
@@ -1363,6 +1367,8 @@ function initPreviewSync() {
   if (!win) return;
 
   const onClick = (event) => {
+    /* Fullscreen has no editor beside it, so a click is deliberately inert. */
+    if (state.previewFocusOn) return;
     if (event.defaultPrevented || event.button !== 0) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     /* A single click that ends a text selection should not steal it. A
@@ -1408,6 +1414,7 @@ async function renderPreview() {
         target?.scrollIntoView({ block: "start" });
       }
       initPreviewSync();
+      initPreviewAnnotations();
     } catch {}
     el.preview.onload = null;
   };
@@ -2288,6 +2295,11 @@ function enterPreviewFocus() {
   setRail(false, { persist: false });
   el.app.classList.add("preview-focus");
   syncPreviewFocusChrome();
+  setAnnotateTool("pointer");
+  el.presentBar.hidden = false;
+  requestAnimationFrame(() => {
+    if (state.previewFocusOn) syncAnnotationLayers();
+  });
 }
 
 function exitPreviewFocus() {
@@ -2295,6 +2307,10 @@ function exitPreviewFocus() {
   const saved = state.previewFocusReturn;
   state.previewFocusOn = false;
   state.previewFocusReturn = null;
+  el.presentBar.hidden = true;
+  /* The drawing layer must stop swallowing clicks in split view. */
+  setAnnotateTool("pointer");
+  clearAnnotations();
   el.app.classList.remove("preview-focus");
   syncPreviewFocusChrome();
   if (saved) setRail(saved.railOn, { persist: false });
@@ -2303,6 +2319,353 @@ function exitPreviewFocus() {
 el.previewFocusBtn.addEventListener("click", () => {
   state.previewFocusOn ? exitPreviewFocus() : enterPreviewFocus();
 });
+
+/* --- preview annotations ----------------------------------- */
+
+/* The preview is an iframe, so the ink lives inside its document: the
+   strokes then share the text's coordinate space and scroll with it.
+   Annotations are temporary and never written to the note. */
+
+const PREVIEW_INK = {
+  pen: { color: "#e5484d", width: 2.6 },
+  highlighter: { color: "rgba(255, 208, 0, 0.34)", width: 22 },
+};
+const LASER_LIFETIME = 1600;
+const ANNOTATION_TOOLS = new Set(["pointer", "pen", "highlighter", "laser"]);
+const ANNOTATION_LAYER_STYLE = "position:absolute;top:0;left:0;display:block;pointer-events:none;z-index:2147483000;";
+
+const ann = {
+  tool: "pointer",
+  strokes: [],
+  current: null,
+  laser: [],
+  laserSeq: 0,
+  hover: null,
+  raf: 0,
+  dpr: 1,
+  active: false,
+  pointerId: null,
+  doc: null,
+  ink: null,
+  laserEl: null,
+};
+
+function previewDoc() {
+  try {
+    return el.preview.contentDocument;
+  } catch {
+    return null;
+  }
+}
+
+function annotationContext(canvas) {
+  return canvas?.getContext("2d") || null;
+}
+
+function initPreviewAnnotations() {
+  const doc = previewDoc();
+  if (!doc?.body) return;
+  if (ann.doc === doc && ann.laserEl?.isConnected) {
+    syncAnnotationLayers();
+    return;
+  }
+
+  ann.doc = doc;
+  clearAnnotations();
+
+  const make = (id, className) => {
+    const canvas = doc.createElement("canvas");
+    canvas.id = id;
+    canvas.className = className;
+    canvas.setAttribute("aria-hidden", "true");
+    canvas.setAttribute("style", ANNOTATION_LAYER_STYLE);
+    doc.body.append(canvas);
+    return canvas;
+  };
+
+  ann.ink = doc.getElementById("previewInk") || make("previewInk", "preview-ink");
+  ann.laserEl = doc.getElementById("previewLaser") || make("previewLaser", "preview-laser");
+  ann.laserEl.style.pointerEvents = "none";
+
+  ann.laserEl.addEventListener("pointerdown", onAnnotationDown);
+  ann.laserEl.addEventListener("pointermove", onAnnotationMove);
+  ann.laserEl.addEventListener("pointerup", onAnnotationUp);
+  ann.laserEl.addEventListener("pointercancel", onAnnotationUp);
+  ann.laserEl.addEventListener("pointerleave", onAnnotationLeave);
+
+  syncAnnotationLayers();
+  setAnnotateTool(ann.tool);
+}
+
+function syncAnnotationLayers() {
+  const doc = ann.doc;
+  if (!doc?.documentElement || !ann.ink || !ann.laserEl) return;
+  const root = doc.documentElement;
+  const body = doc.body;
+  const width = Math.max(1, root.clientWidth, root.scrollWidth, body?.scrollWidth || 0);
+  const height = Math.max(1, root.clientHeight, root.scrollHeight, body?.scrollHeight || 0);
+  const dpr = Math.min(doc.defaultView?.devicePixelRatio || window.devicePixelRatio || 1, 2.5);
+  ann.dpr = dpr;
+
+  for (const canvas of [ann.ink, ann.laserEl]) {
+    const pixelWidth = Math.max(1, Math.round(width * dpr));
+    const pixelHeight = Math.max(1, Math.round(height * dpr));
+    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+  }
+
+  redrawInk();
+  drawLaser(performance.now());
+}
+
+function clearCanvas(ctx, canvas) {
+  if (!ctx || !canvas) return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function paintStroke(ctx, stroke) {
+  const points = stroke.points;
+  if (!points.length) return;
+
+  ctx.strokeStyle = stroke.color;
+  ctx.fillStyle = stroke.color;
+  ctx.lineWidth = stroke.width;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  if (points.length === 1) {
+    ctx.beginPath();
+    ctx.arc(points[0].x, points[0].y, stroke.width / 2, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const next = points[i + 1];
+    ctx.quadraticCurveTo(points[i].x, points[i].y, (points[i].x + next.x) / 2, (points[i].y + next.y) / 2);
+  }
+  const last = points[points.length - 1];
+  ctx.lineTo(last.x, last.y);
+  ctx.stroke();
+}
+
+function redrawInk() {
+  const ctx = annotationContext(ann.ink);
+  if (!ctx || !ann.ink) return;
+  clearCanvas(ctx, ann.ink);
+  ctx.setTransform(ann.dpr, 0, 0, ann.dpr, 0, 0);
+  for (const stroke of ann.strokes) paintStroke(ctx, stroke);
+  if (ann.current) paintStroke(ctx, ann.current);
+}
+
+/* The laser cools off point by point; before the first stroke its dot sits
+   under the pointer so the presenter can see where the beam will land. */
+function drawLaser(now = performance.now()) {
+  const ctx = annotationContext(ann.laserEl);
+  if (!ctx || !ann.laserEl) return;
+  if (ann.raf) {
+    cancelAnimationFrame(ann.raf);
+    ann.raf = 0;
+  }
+
+  clearCanvas(ctx, ann.laserEl);
+  ann.laser = ann.laser.filter((point) => now - point.t <= LASER_LIFETIME);
+
+  ctx.setTransform(ann.dpr, 0, 0, ann.dpr, 0, 0);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  for (let i = 1; i < ann.laser.length; i += 1) {
+    const from = ann.laser[i - 1];
+    const to = ann.laser[i];
+    if (from.stroke !== to.stroke) continue;
+    const fade = Math.max(0, 1 - (now - to.t) / LASER_LIFETIME);
+    if (fade <= 0) continue;
+
+    ctx.strokeStyle = `rgba(229, 72, 77, ${0.2 * fade})`;
+    ctx.lineWidth = 14 * (0.3 + 0.7 * fade);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+
+    ctx.strokeStyle = `rgba(255, 99, 99, ${0.85 * fade})`;
+    ctx.lineWidth = 4 * (0.4 + 0.6 * fade);
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+  }
+
+  const last = ann.laser[ann.laser.length - 1];
+  const head = last || (ann.tool === "laser" ? ann.hover : null);
+  if (!head) return;
+
+  const headFade = last ? Math.max(0, 1 - (now - last.t) / LASER_LIFETIME) : 1;
+  ctx.fillStyle = `rgba(229, 72, 77, ${0.16 * headFade})`;
+  ctx.beginPath();
+  ctx.arc(head.x, head.y, 12, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.fillStyle = `rgba(255, 99, 99, ${0.9 * headFade})`;
+  ctx.beginPath();
+  ctx.arc(head.x, head.y, 5.5 * (0.5 + 0.5 * headFade), 0, Math.PI * 2);
+  ctx.fill();
+
+  if (last) ann.raf = requestAnimationFrame((time) => drawLaser(time));
+}
+
+function annotationPoint(event) {
+  const rect = ann.laserEl.getBoundingClientRect();
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+}
+
+function endAnnotationStroke(event) {
+  if (event && event.pointerId !== ann.pointerId) return;
+  if (ann.current) {
+    if (ann.current.points.length) ann.strokes.push(ann.current);
+    ann.current = null;
+    redrawInk();
+  }
+  ann.active = false;
+  ann.pointerId = null;
+}
+
+function clearAnnotations() {
+  ann.strokes = [];
+  ann.current = null;
+  ann.laser = [];
+  ann.laserSeq = 0;
+  ann.hover = null;
+  ann.active = false;
+  ann.pointerId = null;
+  if (ann.raf) {
+    cancelAnimationFrame(ann.raf);
+    ann.raf = 0;
+  }
+  redrawInk();
+  const ctx = annotationContext(ann.laserEl);
+  if (ctx) clearCanvas(ctx, ann.laserEl);
+}
+
+function setAnnotateTool(tool) {
+  ann.tool = ANNOTATION_TOOLS.has(tool) ? tool : "pointer";
+  endAnnotationStroke();
+  for (const button of el.presentBar.querySelectorAll("[data-ann]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.ann === ann.tool));
+  }
+  const drawing = state.previewFocusOn && ann.tool !== "pointer";
+  if (ann.laserEl) {
+    ann.laserEl.style.pointerEvents = drawing ? "auto" : "none";
+    ann.laserEl.style.touchAction = drawing ? "none" : "auto";
+    ann.laserEl.style.cursor = ann.tool === "laser" ? "none" : drawing ? "crosshair" : "auto";
+  }
+  ann.hover = null;
+  drawLaser(performance.now());
+}
+
+function onAnnotationDown(event) {
+  if (!state.previewFocusOn || ann.tool === "pointer") return;
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  event.preventDefault();
+  try {
+    ann.laserEl.setPointerCapture(event.pointerId);
+  } catch {}
+
+  const point = annotationPoint(event);
+  ann.active = true;
+  ann.pointerId = event.pointerId;
+
+  if (ann.tool === "laser") {
+    ann.hover = point;
+    ann.laserSeq += 1;
+    ann.laser = [{ ...point, t: performance.now(), stroke: ann.laserSeq }];
+    if (!ann.raf) ann.raf = requestAnimationFrame((time) => drawLaser(time));
+    return;
+  }
+
+  const preset = PREVIEW_INK[ann.tool] || PREVIEW_INK.pen;
+  ann.current = { tool: ann.tool, color: preset.color, width: preset.width, points: [point] };
+  redrawInk();
+}
+
+function onAnnotationMove(event) {
+  if (!state.previewFocusOn || ann.tool === "pointer") return;
+  const point = annotationPoint(event);
+
+  if (ann.tool === "laser" && !ann.active) {
+    ann.hover = point;
+    if (!ann.raf) drawLaser(performance.now());
+    return;
+  }
+
+  if (!ann.active || event.pointerId !== ann.pointerId) return;
+
+  if (ann.tool === "laser") {
+    const last = ann.laser[ann.laser.length - 1];
+    if (last && Math.hypot(point.x - last.x, point.y - last.y) < 1.2) return;
+    ann.laser.push({ ...point, t: performance.now(), stroke: last ? last.stroke : ann.laserSeq });
+    if (!ann.raf) ann.raf = requestAnimationFrame((time) => drawLaser(time));
+    return;
+  }
+
+  if (!ann.current) return;
+  const last = ann.current.points[ann.current.points.length - 1];
+  if (last && Math.hypot(point.x - last.x, point.y - last.y) < 1) return;
+  ann.current.points.push(point);
+  redrawInk();
+}
+
+function onAnnotationUp(event) {
+  endAnnotationStroke(event);
+}
+
+function onAnnotationLeave() {
+  if (!ann.hover) return;
+  ann.hover = null;
+  if (!ann.active) drawLaser(performance.now());
+}
+
+el.presentBar.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-ann]");
+  if (button) setAnnotateTool(button.dataset.ann);
+});
+el.annUndoBtn.addEventListener("click", () => {
+  if (!ann.strokes.length) return;
+  ann.strokes.pop();
+  redrawInk();
+});
+el.annClearBtn.addEventListener("click", () => clearAnnotations());
+el.previewExitBtn.addEventListener("click", () => exitPreviewFocus());
+
+document.addEventListener("keydown", (event) => {
+  if (!state.previewFocusOn || anyModalOpen()) return;
+
+  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "z") {
+    if (!ann.strokes.length) return;
+    event.preventDefault();
+    ann.strokes.pop();
+    redrawInk();
+    return;
+  }
+  if (event.altKey || event.metaKey || event.ctrlKey) return;
+
+  const tool = { v: "pointer", p: "pen", h: "highlighter", k: "laser" }[event.key.toLowerCase()];
+  if (!tool) return;
+  event.preventDefault();
+  setAnnotateTool(tool);
+});
+
+if (typeof ResizeObserver === "function") {
+  new ResizeObserver(() => {
+    if (state.previewFocusOn) syncAnnotationLayers();
+  }).observe(el.preview);
+}
 
 window.addEventListener("resize", () => {
   if (state.mode === "split" && window.innerWidth <= 760) setMode("write");
@@ -2733,7 +3096,11 @@ document.addEventListener("keydown", (event) => {
     if (!el.quickOpenModal.hidden) { closeQuickOpen(); return; }
     if (!el.shortcutsModal.hidden) { closeShortcuts(); return; }
     closeMenu();
-    if (state.previewFocusOn && el.noteModal.hidden && el.sectionModal.hidden) exitPreviewFocus();
+    if (state.previewFocusOn && el.noteModal.hidden && el.sectionModal.hidden) {
+      /* Esc first puts the pointer away, then leaves fullscreen. */
+      if (ann.tool !== "pointer") setAnnotateTool("pointer");
+      else exitPreviewFocus();
+    }
     if (!el.noteModal.hidden) closeNoteModal();
     else if (!el.sectionModal.hidden) closeSectionPicker();
     else if (!el.siteModal.hidden) closeSiteModal();

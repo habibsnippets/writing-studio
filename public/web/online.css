@@ -732,17 +732,19 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 
 /* --- presentation toolbar ------------------------------------ */
 
+/* A vertical rail down the left edge keeps the text itself unobstructed. */
 .present-bar {
   position: fixed;
-  left: 50%;
-  bottom: max(20px, env(safe-area-inset-bottom));
+  left: max(14px, env(safe-area-inset-left));
+  top: 50%;
   z-index: 80;
-  transform: translateX(-50%);
+  transform: translateY(-50%);
 }
 .present-bar[hidden] { display: none !important; }
 
 .present-tools {
   display: flex;
+  flex-direction: column;
   align-items: center;
   gap: 3px;
   padding: 6px;
@@ -753,17 +755,18 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 }
 
 .present-tool {
-  height: 30px;
-  padding: 0 11px;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
   border: 1px solid transparent;
   border-radius: 8px;
   background: none;
   color: var(--fg-dim);
-  font-size: 11.5px;
-  font-weight: 500;
-  white-space: nowrap;
   transition: background 0.15s var(--ease), color 0.15s var(--ease);
 }
+.present-tool svg { width: 17px; height: 17px; }
 .present-tool:hover { background: var(--wash); color: var(--fg); }
 .present-tool[aria-pressed="true"] {
   background: var(--fg);
@@ -774,14 +777,15 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .present-exit { color: var(--fg); }
 
 .present-sep {
-  width: 1px;
-  height: 18px;
-  margin: 0 3px;
+  width: 18px;
+  height: 1px;
+  margin: 3px 0;
   background: var(--line);
 }
 
 @media (max-width: 620px) {
-  .present-bar { width: calc(100% - 20px); bottom: max(12px, env(safe-area-inset-bottom)); }
-  .present-tools { width: 100%; overflow-x: auto; justify-content: flex-start; }
-  .present-tool { padding: 0 9px; }
+  .present-bar { left: max(8px, env(safe-area-inset-left)); }
+  .present-tool { width: 32px; height: 32px; }
+  /* Leave room for the rail so it never sits on top of the text. */
+  .app.preview-focus .preview { padding: 20px 18px 120px 64px; }
 }

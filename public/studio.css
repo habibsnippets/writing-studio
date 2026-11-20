@@ -2252,6 +2252,72 @@ select.site-input {
   .app.preview-focus .panes { padding: 0; }
 }
 
+/* --- fullscreen preview annotations -------------------------- */
+
+/* A vertical rail down the left edge keeps the text unobstructed. */
+.present-bar {
+  position: fixed;
+  left: max(14px, env(safe-area-inset-left));
+  top: 50%;
+  z-index: 80;
+  transform: translateY(-50%);
+}
+.present-bar[hidden] { display: none !important; }
+
+.present-tools {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px;
+  border: 1px solid var(--line-hi);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.present-tool {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg-dim);
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+}
+.present-tool svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.present-tool:hover { background: var(--wash); color: var(--fg); }
+.present-tool[aria-pressed="true"] {
+  background: var(--fg);
+  border-color: var(--fg);
+  color: var(--bg);
+}
+.present-tool:active { transform: translateY(1px); }
+.present-exit { color: var(--fg); }
+
+.present-sep {
+  width: 18px;
+  height: 1px;
+  margin: 3px 0;
+  background: var(--line);
+}
+
+@media (max-width: 560px) {
+  .present-bar { left: max(8px, env(safe-area-inset-left)); }
+  .present-tool { width: 32px; height: 32px; }
+}
+
 @media (max-width: 560px) {
   .focus-label { display: none; }
   .focus-action { padding: 0 7px; }
