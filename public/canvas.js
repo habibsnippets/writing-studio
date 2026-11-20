@@ -964,6 +964,7 @@ export function mountCanvas(opts = {}) {
     exportMarkdown: "",
     editingId: null,
     editingNew: false,
+    panelPress: false,
     clipboard: [],
     pasteHandled: false,
     space: false,
@@ -3202,6 +3203,8 @@ export function mountCanvas(opts = {}) {
         : "Drag a box around the diagram · Esc to cancel";
     } else if (state.tool === "text") {
       text = "Click to place text · Esc to finish";
+    } else if (state.editingId) {
+      text = "Type to write · font, size and colour are in the style panel · click elsewhere or Esc to finish";
     } else if (state.tool === "pen") {
       text = "Drag to draw freehand · V to select · Esc to finish";
     } else if (state.tool === "eraser") {
@@ -5308,6 +5311,13 @@ export function mountCanvas(opts = {}) {
 
     if (state.tool === "text") {
       startNewTextAt(p);
+      /* One label per pick, like a double-click: the cursor tool comes
+         back so the next click finishes the text instead of starting
+         another one under it. */
+      state.tool = "select";
+      syncToolUI();
+      updateHint();
+      updateCursor();
       return;
     }
 
@@ -6001,6 +6011,15 @@ export function mountCanvas(opts = {}) {
      while the active tool, or the current selection, has styles to edit,
      so drawing mode opens with just the toolbar. */
   function styleTargets() {
+    /* A label opened by double-click is still being written even when the
+       click that reached the panel moved the selection, so the panel keeps
+       showing the text styles for the whole edit. */
+    const editing = state.editingId
+      ? state.elements.find((item) => item.id === state.editingId)
+      : null;
+    if (editing) {
+      return { types: new Set([editing.type]), label: STYLE_LABELS[editing.type] || "Text" };
+    }
     const items = selected();
     if (items.length) {
       const types = new Set(items.map((item) => item.type));
@@ -6231,6 +6250,27 @@ export function mountCanvas(opts = {}) {
       canvas.focus({ preventScroll: true });
     });
 
+    /* Reaching for a font or colour while writing in place is part of the
+       edit, not the end of it. A press on the panel is marked so the blur
+       it causes does not commit (and discard) a label that is still blank;
+       the caret is handed back after the control is used. */
+    if (el.styles) {
+      el.styles.addEventListener("pointerdown", () => {
+        state.panelPress = true;
+        setTimeout(() => { state.panelPress = false; }, 0);
+      }, true);
+      el.styles.addEventListener("click", (event) => {
+        if (!state.editingId) return;
+        /* A select needs its own focus to open; it gives the caret back on
+           change instead. */
+        if (event.target.closest("select, input[type=color]")) return;
+        el.textEditor.focus({ preventScroll: true });
+      });
+      el.styles.addEventListener("change", () => {
+        if (state.editingId) el.textEditor.focus({ preventScroll: true });
+      });
+    }
+
     syncStyleUI();
   }
 
@@ -6440,7 +6480,10 @@ export function mountCanvas(opts = {}) {
     document.addEventListener("paste", onPaste);
     el.aiCardResponse?.addEventListener("copy", onAiAnswerCopy);
 
-    el.textEditor.addEventListener("blur", commitText);
+    el.textEditor.addEventListener("blur", () => {
+      if (state.panelPress && state.editingId) return;
+      commitText();
+    });
     el.textEditor.addEventListener("input", autoGrowText);
     el.textEditor.addEventListener("keydown", (event) => {
       if (event.key === "Escape") {
