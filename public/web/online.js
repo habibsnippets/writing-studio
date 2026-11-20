@@ -31,6 +31,14 @@ const drawPane = $("drawPane");
 const drawSurface = $("drawSurface");
 const noteBody = $("noteBody");
 const preview = $("notePreview");
+const previewContent = $("previewContent");
+const previewInk = $("previewInk");
+const previewLaser = $("previewLaser");
+const previewFocusBtn = $("previewFocusBtn");
+const presentBar = $("presentBar");
+const previewExitBtn = $("previewExitBtn");
+const annUndoBtn = $("annUndo");
+const annClearBtn = $("annClear");
 const wordCount = $("wordCount");
 const footHint = $("footHint");
 const toastEl = $("toast");
@@ -42,6 +50,7 @@ const drawCount = $("drawCount");
 const notes = [];
 let activeId = null;
 let previewOn = window.innerWidth >= 1000;
+let previewFocusOn = false;
 let canvasApi = null;
 let toastTimer = 0;
 
@@ -207,7 +216,7 @@ function splitRow(line) {
   return line.replace(/^\s*\|/, "").replace(/\|\s*$/, "").split("|").map((cell) => cell.trim());
 }
 
-function renderMarkdown(source, imageUrl = (url) => url) {
+function renderMarkdown(source, imageUrl = (url) => url, baseLine = 0) {
   const lines = String(source || "").replace(/\r\n?/g, "\n").split("\n");
   const out = [];
   let i = 0;
@@ -216,6 +225,11 @@ function renderMarkdown(source, imageUrl = (url) => url) {
     const line = lines[i];
 
     if (!line.trim()) { i += 1; continue; }
+
+    /* Every block remembers the source line it started on, so a click in
+       the preview can find the matching text in the editor. */
+    const start = i;
+    const lineAttr = ` data-line="${baseLine + start}"`;
 
     /* Display maths can span lines, so collect it before paragraph parsing. */
     if (/^\s*\$\$/.test(line)) {
@@ -233,7 +247,7 @@ function renderMarkdown(source, imageUrl = (url) => url) {
         tex = parts.join("\n");
       }
       tex = tex.trim();
-      out.push(tex ? `<div class="math-block">${mathHtml(`$$${tex}$$`)}</div>` : "");
+      out.push(tex ? `<div class="math-block"${lineAttr}>${mathHtml(`$$${tex}$$`)}</div>` : "");
       continue;
     }
 
@@ -243,31 +257,32 @@ function renderMarkdown(source, imageUrl = (url) => url) {
       i += 1;
       while (i < lines.length && !/^\s*```+\s*$/.test(lines[i])) code.push(lines[i++]);
       i += 1;
-      out.push(`<pre><code>${escapeHtml(code.join("\n"))}</code></pre>`);
+      out.push(`<pre${lineAttr}><code>${escapeHtml(code.join("\n"))}</code></pre>`);
       continue;
     }
 
     const heading = line.match(/^\s*(#{1,6})\s+(.*)$/);
     if (heading) {
       const level = heading[1].length;
-      out.push(`<h${level}>${inlineMd(heading[2].replace(/\s+#+\s*$/, ""), imageUrl)}</h${level}>`);
+      out.push(`<h${level}${lineAttr}>${inlineMd(heading[2].replace(/\s+#+\s*$/, ""), imageUrl)}</h${level}>`);
       i += 1;
       continue;
     }
 
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) {
-      out.push("<hr>");
+      out.push(`<hr${lineAttr}>`);
       i += 1;
       continue;
     }
 
     if (/^\s*>/.test(line)) {
+      const quoteStart = i;
       const quote = [];
       while (i < lines.length && /^\s*>/.test(lines[i])) {
         quote.push(lines[i].replace(/^\s*>\s?/, ""));
         i += 1;
       }
-      out.push(`<blockquote>${renderMarkdown(quote.join("\n"), imageUrl)}</blockquote>`);
+      out.push(`<blockquote${lineAttr}>${renderMarkdown(quote.join("\n"), imageUrl, baseLine + quoteStart)}</blockquote>`);
       continue;
     }
 
@@ -281,7 +296,7 @@ function renderMarkdown(source, imageUrl = (url) => url) {
         i += 1;
       }
       out.push(
-        `<table><thead><tr>${head.map((cell) => `<th>${inlineMd(cell, imageUrl)}</th>`).join("")}</tr></thead>` +
+        `<table${lineAttr}><thead><tr>${head.map((cell) => `<th>${inlineMd(cell, imageUrl)}</th>`).join("")}</tr></thead>` +
         `<tbody>${rows.map((row) => `<tr>${row.map((cell) => `<td>${inlineMd(cell, imageUrl)}</td>`).join("")}</tr>`).join("")}</tbody></table>`
       );
       continue;
@@ -290,14 +305,20 @@ function renderMarkdown(source, imageUrl = (url) => url) {
     if (LIST_UL.test(line) || LIST_OL.test(line)) {
       const ordered = LIST_OL.test(line);
       const items = [];
+      const itemLines = [];
       while (i < lines.length) {
         const match = ordered ? lines[i].match(LIST_OL) : lines[i].match(LIST_UL);
         if (!match) break;
         items.push(inlineMd(ordered ? match[2] : match[1], imageUrl));
+        itemLines.push(i);
         i += 1;
       }
       const tag = ordered ? "ol" : "ul";
-      out.push(`<${tag}>${items.map((item) => `<li>${item}</li>`).join("")}</${tag}>`);
+      out.push(
+        `<${tag}${lineAttr}>` +
+        items.map((item, index) => `<li data-line="${baseLine + itemLines[index]}">${item}</li>`).join("") +
+        `</${tag}>`
+      );
       continue;
     }
 
@@ -306,7 +327,7 @@ function renderMarkdown(source, imageUrl = (url) => url) {
       paragraph.push(lines[i]);
       i += 1;
     }
-    out.push(`<p>${paragraph.map((line) => inlineMd(line, imageUrl)).join("<br>")}</p>`);
+    out.push(`<p${lineAttr}>${paragraph.map((line) => inlineMd(line, imageUrl)).join("<br>")}</p>`);
   }
 
   return out.join("");
@@ -455,7 +476,12 @@ function imageResolver(note) {
 function renderPreview() {
   const note = activeNote();
   const html = note ? renderMarkdown(note.body, imageResolver(note)) : "";
-  preview.innerHTML = html;
+  previewContent.innerHTML = html;
+  /* A fullscreen annotation belongs to the text it was drawn over. */
+  if (previewFocusOn) {
+    clearAnnotations();
+    syncAnnotationCanvas();
+  }
 }
 
 function renderWords() {
@@ -464,6 +490,7 @@ function renderWords() {
 }
 
 function setPreview(on) {
+  if (!on && previewFocusOn) setPreviewFocus(false);
   previewOn = on;
   document.getElementById("writePane").querySelector(".write-body").classList.toggle("no-preview", !on);
   previewBtn.setAttribute("aria-pressed", String(on));
@@ -474,6 +501,8 @@ function setPreview(on) {
 function setMode(mode) {
   const note = activeNote();
   if (!note) return;
+  /* Drawing takes the whole pane; a fullscreen preview would hide it. */
+  if (mode === "draw" && previewFocusOn) setPreviewFocus(false);
   if (note.mode === "draw" && mode === "write") commitDrawCount();
   note.mode = mode;
 
@@ -500,6 +529,439 @@ function setMode(mode) {
     footHint.textContent = "Saved in this browser";
   }
 }
+
+/* --- preview → source ---------------------------------------- */
+
+/* Clicking a rendered paragraph puts the editor on the line that produced
+   it, the way a LaTeX editor pairs its PDF pane with the source. Fullscreen
+   has no editor beside it, so the click is deliberately inert there. */
+
+function wordAtPreviewPoint(x, y, block) {
+  let node = null;
+  let offset = 0;
+  if (document.caretPositionFromPoint) {
+    const position = document.caretPositionFromPoint(x, y);
+    if (position) {
+      node = position.offsetNode;
+      offset = position.offset;
+    }
+  } else if (document.caretRangeFromPoint) {
+    const range = document.caretRangeFromPoint(x, y);
+    if (range) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  }
+  if (!node || node.nodeType !== Node.TEXT_NODE || !block.contains(node)) return "";
+
+  const value = node.nodeValue || "";
+  const isWordChar = (ch) => /[\p{L}\p{N}_'-]/u.test(ch);
+  let from = Math.min(offset, value.length);
+  let to = from;
+  while (from > 0 && isWordChar(value[from - 1])) from -= 1;
+  while (to < value.length && isWordChar(value[to])) to += 1;
+  const word = value.slice(from, to);
+  return word.length >= 2 ? word : "";
+}
+
+function nextPreviewLine(block) {
+  const current = Number(block.dataset.line);
+  let next = Infinity;
+  for (const node of previewContent.querySelectorAll("[data-line]")) {
+    const value = Number(node.dataset.line);
+    if (Number.isFinite(value) && value > current && value < next) next = value;
+  }
+  return next;
+}
+
+function previewSourceOffset(target, x, y) {
+  const block = target.closest?.("[data-line]");
+  if (!block || !previewContent.contains(block)) return -1;
+  const startLine = Number(block.dataset.line);
+  if (!Number.isFinite(startLine) || startLine < 0) return -1;
+
+  const text = noteBody.value;
+  const lines = text.split("\n");
+  if (startLine >= lines.length) return -1;
+
+  const starts = [];
+  let cursor = 0;
+  for (const line of lines) {
+    starts.push(cursor);
+    cursor += line.length + 1;
+  }
+
+  const start = starts[startLine];
+  const nextLine = nextPreviewLine(block);
+  const end = Number.isFinite(nextLine) && nextLine < starts.length ? starts[nextLine] : text.length;
+
+  /* The exact word saves a jump to the top of a long paragraph. */
+  const word = wordAtPreviewPoint(x, y, block);
+  if (word) {
+    const local = text.slice(start, end).indexOf(word);
+    if (local >= 0) return start + local;
+  }
+  return start;
+}
+
+let sourceFlashEl = null;
+
+function flashEditorLine(topInEditor, lineHeight) {
+  const rect = noteBody.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return;
+
+  if (!sourceFlashEl) {
+    sourceFlashEl = document.createElement("div");
+    sourceFlashEl.className = "source-flash";
+    sourceFlashEl.setAttribute("aria-hidden", "true");
+    document.body.appendChild(sourceFlashEl);
+  }
+
+  const top = Math.min(Math.max(0, topInEditor), Math.max(0, rect.height - lineHeight));
+  sourceFlashEl.style.left = `${rect.left}px`;
+  sourceFlashEl.style.top = `${rect.top + top}px`;
+  sourceFlashEl.style.width = `${rect.width}px`;
+  sourceFlashEl.style.height = `${lineHeight}px`;
+  sourceFlashEl.classList.remove("is-on");
+  void sourceFlashEl.offsetWidth;
+  sourceFlashEl.classList.add("is-on");
+}
+
+function jumpNoteBodyToOffset(offset) {
+  const text = noteBody.value;
+  const caret = Math.max(0, Math.min(text.length, offset));
+
+  /* A mouse gets a real caret; a touch reader keeps the keyboard closed, so
+     tapping the preview never pops up the editor on a phone. */
+  if (window.matchMedia?.("(pointer: fine)").matches) noteBody.focus({ preventScroll: true });
+  noteBody.setSelectionRange(caret, caret);
+
+  const style = getComputedStyle(noteBody);
+  const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.78 || 24;
+  const padTop = parseFloat(style.paddingTop) || 0;
+  const line = text.slice(0, caret).split("\n").length - 1;
+  noteBody.scrollTop = Math.max(0, padTop + line * lineHeight - noteBody.clientHeight / 2 + lineHeight / 2);
+  flashEditorLine(padTop + line * lineHeight - noteBody.scrollTop, lineHeight);
+}
+
+preview.addEventListener("click", (event) => {
+  if (previewFocusOn) return;
+  if (ann.tool !== "pointer") return;
+  if (event.defaultPrevented || event.button !== 0) return;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (window.getSelection?.()?.toString().trim()) return;
+
+  const target = event.target;
+  if (!(target instanceof Element)) return;
+  /* Links, media and controls keep their own behaviour. */
+  if (target.closest("a,button,input,select,textarea,summary,audio,video,iframe,canvas,svg,img")) return;
+
+  const offset = previewSourceOffset(target, event.clientX, event.clientY);
+  if (offset >= 0) jumpNoteBodyToOffset(offset);
+});
+
+/* --- fullscreen preview ------------------------------------- */
+
+function setPreviewFocus(on) {
+  if (on === previewFocusOn) return;
+  if (on) {
+    /* The preview only exists in Write mode, and it must be rendered
+       before the fullscreen layout is measured. */
+    if (activeNote()?.mode === "draw") setMode("write");
+    if (!previewOn) setPreview(true);
+  }
+
+  previewFocusOn = on;
+  app.classList.toggle("preview-focus", on);
+  previewFocusBtn.setAttribute("aria-pressed", String(on));
+  previewFocusBtn.setAttribute("aria-label", on ? "Exit fullscreen preview" : "Fullscreen preview");
+  previewFocusBtn.title = on ? "Exit fullscreen preview" : "Fullscreen preview — present and annotate";
+  presentBar.hidden = !on;
+
+  setAnnotateTool("pointer");
+  if (on) syncAnnotationCanvas();
+  else clearAnnotations();
+}
+
+/* --- temporary preview annotations -------------------------- */
+
+/* These live for the presentation only: they are never written to the note,
+   and leaving fullscreen or re-rendering the preview clears them. */
+
+const PREVIEW_INK = {
+  pen: { color: "#e5484d", width: 2.6 },
+  highlighter: { color: "rgba(255, 208, 0, 0.34)", width: 22 },
+};
+const LASER_LIFETIME = 1600;
+const ANNOTATION_TOOLS = new Set(["pointer", "pen", "highlighter", "laser"]);
+
+const ann = {
+  tool: "pointer",
+  strokes: [],
+  current: null,
+  laser: [],
+  laserSeq: 0,
+  raf: 0,
+  dpr: Math.min(window.devicePixelRatio || 1, 2.5),
+  active: false,
+  pointerId: null,
+};
+
+const inkCtx = previewInk?.getContext("2d") || null;
+const laserCtx = previewLaser?.getContext("2d") || null;
+
+function clearCanvas(ctx, canvas) {
+  if (!ctx || !canvas) return;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function paintStroke(ctx, stroke) {
+  const points = stroke.points;
+  if (!points.length) return;
+
+  ctx.strokeStyle = stroke.color;
+  ctx.fillStyle = stroke.color;
+  ctx.lineWidth = stroke.width;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+
+  if (points.length === 1) {
+    ctx.beginPath();
+    ctx.arc(points[0].x, points[0].y, stroke.width / 2, 0, Math.PI * 2);
+    ctx.fill();
+    return;
+  }
+
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const next = points[i + 1];
+    ctx.quadraticCurveTo(points[i].x, points[i].y, (points[i].x + next.x) / 2, (points[i].y + next.y) / 2);
+  }
+  const last = points[points.length - 1];
+  ctx.lineTo(last.x, last.y);
+  ctx.stroke();
+}
+
+function redrawInk() {
+  if (!inkCtx || !previewInk) return;
+  clearCanvas(inkCtx, previewInk);
+  inkCtx.setTransform(ann.dpr, 0, 0, ann.dpr, 0, 0);
+  inkCtx.clearRect(0, 0, previewInk.width / ann.dpr, previewInk.height / ann.dpr);
+  for (const stroke of ann.strokes) paintStroke(inkCtx, stroke);
+  if (ann.current) paintStroke(inkCtx, ann.current);
+}
+
+/* The laser cools off point by point, so the head stays bright while the
+   tail disappears behind it. */
+function drawLaser(now = performance.now()) {
+  if (!laserCtx || !previewLaser) return;
+  if (ann.raf) {
+    cancelAnimationFrame(ann.raf);
+    ann.raf = 0;
+  }
+
+  clearCanvas(laserCtx, previewLaser);
+  ann.laser = ann.laser.filter((point) => now - point.t <= LASER_LIFETIME);
+  if (!ann.laser.length) return;
+
+  laserCtx.setTransform(ann.dpr, 0, 0, ann.dpr, 0, 0);
+  laserCtx.lineCap = "round";
+  laserCtx.lineJoin = "round";
+
+  for (let i = 1; i < ann.laser.length; i += 1) {
+    const from = ann.laser[i - 1];
+    const to = ann.laser[i];
+    if (from.stroke !== to.stroke) continue;
+    const fade = Math.max(0, 1 - (now - to.t) / LASER_LIFETIME);
+    if (fade <= 0) continue;
+
+    laserCtx.strokeStyle = `rgba(229, 72, 77, ${0.2 * fade})`;
+    laserCtx.lineWidth = 14 * (0.3 + 0.7 * fade);
+    laserCtx.beginPath();
+    laserCtx.moveTo(from.x, from.y);
+    laserCtx.lineTo(to.x, to.y);
+    laserCtx.stroke();
+
+    laserCtx.strokeStyle = `rgba(255, 99, 99, ${0.85 * fade})`;
+    laserCtx.lineWidth = 4 * (0.4 + 0.6 * fade);
+    laserCtx.beginPath();
+    laserCtx.moveTo(from.x, from.y);
+    laserCtx.lineTo(to.x, to.y);
+    laserCtx.stroke();
+  }
+
+  const head = ann.laser[ann.laser.length - 1];
+  const headFade = Math.max(0, 1 - (now - head.t) / LASER_LIFETIME);
+  laserCtx.fillStyle = `rgba(255, 99, 99, ${0.9 * headFade})`;
+  laserCtx.beginPath();
+  laserCtx.arc(head.x, head.y, 5.5 * (0.5 + 0.5 * headFade), 0, Math.PI * 2);
+  laserCtx.fill();
+
+  ann.raf = requestAnimationFrame((time) => drawLaser(time));
+}
+
+/* Both canvases cover the preview's scrollable content, so a stroke keeps
+   its place over the text while the reader scrolls. */
+function syncAnnotationCanvas() {
+  if (!inkCtx || !laserCtx || !previewInk || !previewLaser) return;
+  const width = Math.max(1, preview.clientWidth, preview.scrollWidth);
+  const height = Math.max(1, preview.clientHeight, preview.scrollHeight);
+  const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+  ann.dpr = dpr;
+
+  for (const canvas of [previewInk, previewLaser]) {
+    const pixelWidth = Math.max(1, Math.round(width * dpr));
+    const pixelHeight = Math.max(1, Math.round(height * dpr));
+    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+  }
+
+  redrawInk();
+  drawLaser(performance.now());
+}
+
+function annotationPoint(event) {
+  const rect = previewLaser.getBoundingClientRect();
+  return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+}
+
+function endAnnotationStroke(event) {
+  if (event && event.pointerId !== ann.pointerId) return;
+  if (ann.current) {
+    if (ann.current.points.length) ann.strokes.push(ann.current);
+    ann.current = null;
+    redrawInk();
+  }
+  ann.active = false;
+  ann.pointerId = null;
+}
+
+function setAnnotateTool(tool) {
+  ann.tool = ANNOTATION_TOOLS.has(tool) ? tool : "pointer";
+  endAnnotationStroke();
+  for (const button of presentBar.querySelectorAll("[data-ann]")) {
+    button.setAttribute("aria-pressed", String(button.dataset.ann === ann.tool));
+  }
+  previewLaser?.classList.toggle("is-drawing", previewFocusOn && ann.tool !== "pointer");
+  previewLaser?.classList.toggle("is-laser", ann.tool === "laser");
+}
+
+function clearAnnotations() {
+  ann.strokes = [];
+  ann.current = null;
+  ann.laser = [];
+  ann.laserSeq = 0;
+  ann.active = false;
+  ann.pointerId = null;
+  if (ann.raf) {
+    cancelAnimationFrame(ann.raf);
+    ann.raf = 0;
+  }
+  redrawInk();
+  if (laserCtx) clearCanvas(laserCtx, previewLaser);
+}
+
+previewLaser?.addEventListener("pointerdown", (event) => {
+  if (!previewFocusOn || ann.tool === "pointer") return;
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  event.preventDefault();
+  try {
+    previewLaser.setPointerCapture(event.pointerId);
+  } catch {}
+
+  const point = annotationPoint(event);
+  ann.active = true;
+  ann.pointerId = event.pointerId;
+
+  if (ann.tool === "laser") {
+    ann.laserSeq += 1;
+    ann.laser = [{ ...point, t: performance.now(), stroke: ann.laserSeq }];
+    if (!ann.raf) ann.raf = requestAnimationFrame((time) => drawLaser(time));
+    return;
+  }
+
+  const preset = PREVIEW_INK[ann.tool] || PREVIEW_INK.pen;
+  ann.current = { tool: ann.tool, color: preset.color, width: preset.width, points: [point] };
+  redrawInk();
+});
+
+previewLaser?.addEventListener("pointermove", (event) => {
+  if (!ann.active || event.pointerId !== ann.pointerId) return;
+  const point = annotationPoint(event);
+
+  if (ann.tool === "laser") {
+    const last = ann.laser[ann.laser.length - 1];
+    if (last && Math.hypot(point.x - last.x, point.y - last.y) < 1.2) return;
+    ann.laser.push({ ...point, t: performance.now(), stroke: last ? last.stroke : ann.laserSeq });
+    if (!ann.raf) ann.raf = requestAnimationFrame((time) => drawLaser(time));
+    return;
+  }
+
+  if (!ann.current) return;
+  const last = ann.current.points[ann.current.points.length - 1];
+  if (last && Math.hypot(point.x - last.x, point.y - last.y) < 1) return;
+  ann.current.points.push(point);
+  redrawInk();
+});
+
+previewLaser?.addEventListener("pointerup", (event) => endAnnotationStroke(event));
+previewLaser?.addEventListener("pointercancel", (event) => endAnnotationStroke(event));
+
+presentBar.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-ann]");
+  if (button) setAnnotateTool(button.dataset.ann);
+});
+
+annUndoBtn.addEventListener("click", () => {
+  if (!ann.strokes.length) return;
+  ann.strokes.pop();
+  redrawInk();
+});
+
+annClearBtn.addEventListener("click", clearAnnotations);
+previewExitBtn.addEventListener("click", () => setPreviewFocus(false));
+previewFocusBtn.addEventListener("click", () => setPreviewFocus(!previewFocusOn));
+
+document.addEventListener("keydown", (event) => {
+  if (!previewFocusOn) return;
+
+  if (event.key === "Escape") {
+    event.preventDefault();
+    if (ann.tool !== "pointer") setAnnotateTool("pointer");
+    else setPreviewFocus(false);
+    return;
+  }
+
+  if (event.metaKey || event.ctrlKey) {
+    if (event.key.toLowerCase() === "z" && !event.shiftKey && ann.strokes.length) {
+      event.preventDefault();
+      ann.strokes.pop();
+      redrawInk();
+    }
+    return;
+  }
+  if (event.altKey) return;
+
+  const tool = { v: "pointer", p: "pen", h: "highlighter", k: "laser" }[event.key.toLowerCase()];
+  if (tool) {
+    event.preventDefault();
+    setAnnotateTool(tool);
+  }
+});
+
+if (typeof ResizeObserver === "function" && previewContent) {
+  new ResizeObserver(() => {
+    if (previewFocusOn) syncAnnotationCanvas();
+  }).observe(previewContent);
+}
+
+window.addEventListener("resize", () => {
+  if (previewFocusOn) syncAnnotationCanvas();
+});
 
 function syncAll({ focus = false } = {}) {
   const note = activeNote();

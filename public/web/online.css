@@ -489,6 +489,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 .write-body.no-preview #noteBody { border-right: 0; }
 
 .preview {
+  position: relative;
   min-height: 0;
   overflow-y: auto;
   padding: 28px clamp(20px, 4vw, 48px) 80px;
@@ -498,13 +499,13 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
   line-height: 1.75;
 }
 
-.preview:empty::before {
+.preview-content:empty::before {
   content: "Preview appears here as you write.";
   color: var(--fg-faint);
   font-size: 13px;
 }
 
-.preview > :first-child { margin-top: 0; }
+.preview-content > :first-child { margin-top: 0; }
 
 .preview h1,
 .preview h2,
@@ -658,4 +659,129 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
   .preview { display: none; }
   #noteBody { padding: 20px 18px; font-size: 15px; }
   .write-foot { font-size: 9px; }
+}
+
+/* --- preview ink and laser ----------------------------------- */
+
+/* Both layers sit inside the preview scroller, so they share the
+   content's coordinate space and stay put while the reader scrolls. */
+.preview-ink,
+.preview-laser {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: block;
+  pointer-events: none;
+}
+.preview-ink { z-index: 1; }
+.preview-laser { z-index: 2; }
+
+/* Only the top layer takes pointer input, and only while a drawing
+   tool is selected; the pointer tool leaves the text selectable. */
+.preview-laser.is-drawing {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.preview-laser.is-laser { cursor: none; }
+
+/* The line in the editor that a preview click jumped to. */
+.source-flash {
+  position: fixed;
+  z-index: 70;
+  border-radius: 4px;
+  background: rgba(11, 98, 196, 0.14);
+  box-shadow: inset 2px 0 0 rgba(11, 98, 196, 0.55);
+  pointer-events: none;
+  opacity: 0;
+}
+[data-theme="dark"] .source-flash {
+  background: rgba(56, 189, 248, 0.16);
+  box-shadow: inset 2px 0 0 rgba(56, 189, 248, 0.6);
+}
+.source-flash.is-on { animation: sourceFlash 1.3s var(--ease); }
+
+@keyframes sourceFlash {
+  0% { opacity: 0; }
+  12% { opacity: 1; }
+  65% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+/* --- fullscreen preview -------------------------------------- */
+
+.app.preview-focus .rail,
+.app.preview-focus .topbar,
+.app.preview-focus .write-toolbar,
+.app.preview-focus .write-foot { display: none !important; }
+
+.app.preview-focus .write-body {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.app.preview-focus #noteBody { display: none; }
+
+.app.preview-focus .preview {
+  display: block;
+  padding: clamp(24px, 6vh, 64px) clamp(24px, 7vw, 140px) 140px;
+  border: 0;
+  background: var(--bg);
+  font-size: clamp(15px, 1.1vw, 18px);
+}
+
+/* --- presentation toolbar ------------------------------------ */
+
+.present-bar {
+  position: fixed;
+  left: 50%;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  z-index: 80;
+  transform: translateX(-50%);
+}
+.present-bar[hidden] { display: none !important; }
+
+.present-tools {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 6px;
+  border: 1px solid var(--line-hi);
+  border-radius: 12px;
+  background: var(--panel);
+  box-shadow: var(--shadow);
+}
+
+.present-tool {
+  height: 30px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: var(--fg-dim);
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.15s var(--ease), color 0.15s var(--ease);
+}
+.present-tool:hover { background: var(--wash); color: var(--fg); }
+.present-tool[aria-pressed="true"] {
+  background: var(--fg);
+  border-color: var(--fg);
+  color: var(--bg);
+}
+.present-tool:active { transform: translateY(1px); }
+.present-exit { color: var(--fg); }
+
+.present-sep {
+  width: 1px;
+  height: 18px;
+  margin: 0 3px;
+  background: var(--line);
+}
+
+@media (max-width: 620px) {
+  .present-bar { width: calc(100% - 20px); bottom: max(12px, env(safe-area-inset-bottom)); }
+  .present-tools { width: 100%; overflow-x: auto; justify-content: flex-start; }
+  .present-tool { padding: 0 9px; }
 }

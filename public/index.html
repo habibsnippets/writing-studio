@@ -83,6 +83,9 @@
 
       <div class="top-actions">
         <button class="ghost-btn" id="previewBtn" type="button" aria-pressed="true" title="Show or hide the markdown preview">Preview</button>
+        <button class="icon-btn" id="previewFocusBtn" type="button" aria-pressed="false" title="Fullscreen preview — present and annotate" aria-label="Fullscreen preview">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5M21 8V3h-5M16 21h5v-5M3 16v5h5"/></svg>
+        </button>
         <button class="ghost-btn" id="downloadBtn" type="button" title="Download this note as a markdown file">Download</button>
         <button class="icon-btn" id="themeBtn" type="button" aria-label="Switch theme" title="Switch theme">
           <svg class="icon-sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4.2"/><path d="M12 2v2.4M12 19.6V22M2 12h2.4M19.6 12H22M4.9 4.9l1.7 1.7M17.4 17.4l1.7 1.7M19.1 4.9l-1.7 1.7M6.6 17.4l-1.7 1.7"/></svg>
@@ -117,7 +120,24 @@
       <div class="write-body">
         <textarea id="noteBody" spellcheck="true"
           placeholder="Start writing. Markdown works — headings, lists, code, quotes, links."></textarea>
-        <div class="preview" id="notePreview" aria-live="polite"></div>
+        <div class="preview" id="notePreview" aria-live="polite">
+          <div class="preview-content" id="previewContent"></div>
+          <canvas class="preview-ink" id="previewInk" aria-hidden="true"></canvas>
+          <canvas class="preview-laser" id="previewLaser" aria-hidden="true"></canvas>
+        </div>
+      </div>
+      <div class="present-bar" id="presentBar" hidden>
+        <div class="present-tools" role="toolbar" aria-label="Preview annotation tools">
+          <button class="present-tool" type="button" data-ann="pointer" aria-pressed="true" title="Pointer — select text and scroll (V)">Pointer</button>
+          <button class="present-tool" type="button" data-ann="pen" aria-pressed="false" title="Pen (P)">Pen</button>
+          <button class="present-tool" type="button" data-ann="highlighter" aria-pressed="false" title="Highlighter (H)">Highlight</button>
+          <button class="present-tool" type="button" data-ann="laser" aria-pressed="false" title="Laser pointer (K)">Laser</button>
+          <span class="present-sep" aria-hidden="true"></span>
+          <button class="present-tool" type="button" id="annUndo" title="Undo the last annotation (Ctrl/⌘ + Z)">Undo</button>
+          <button class="present-tool" type="button" id="annClear" title="Clear every annotation">Clear</button>
+          <span class="present-sep" aria-hidden="true"></span>
+          <button class="present-tool present-exit" type="button" id="previewExitBtn" title="Leave fullscreen (Esc)">Exit full</button>
+        </div>
       </div>
       <div class="write-foot">
         <span id="wordCount">0 words</span>
