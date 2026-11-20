@@ -1249,32 +1249,208 @@ modeTabs.addEventListener("click", (event) => {
 
 previewBtn.addEventListener("click", () => setPreview(!previewOn));
 
+/* --- downloading a note with its images ---------------------- */
+
+/* Editors such as Obsidian, Typora and GitHub do not render base64 data
+   URLs in Markdown, so the images have to leave the note as real files.
+   The note and a folder of pictures are packed into one .zip, and the body
+   links them with relative paths that work wherever it is unzipped. */
+
+const IMAGE_EXTENSIONS = {
+  "image/png": "png",
+  "image/jpeg": "jpg",
+  "image/jpg": "jpg",
+  "image/gif": "gif",
+  "image/webp": "webp",
+  "image/avif": "avif",
+  "image/svg+xml": "svg",
+  "image/bmp": "bmp",
+  "image/tiff": "tiff",
+};
+
+function fileStem(text, fallback) {
+  const stem = String(text || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 48);
+  return stem || fallback;
+}
+
+/* A data URL is either base64 or URL-encoded text (an inline SVG). */
+function dataUrlBytes(url) {
+  const match = /^data:([^;,]+)?(;[^,]*)?,([\s\S]*)$/.exec(String(url || ""));
+  if (!match) return null;
+  const mime = (match[1] || "image/png").toLowerCase();
+  const params = match[2] || "";
+  try {
+    if (!/;base64/i.test(params)) {
+      return { mime, bytes: new TextEncoder().encode(decodeURIComponent(match[3])) };
+    }
+    const binary = atob(match[3].replace(/\s+/g, ""));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return { mime, bytes };
+  } catch {
+    return null;
+  }
+}
+
+/* Rewrite every image in the note body to a file beside the note. */
+function markdownWithImageFiles(note, body, slug) {
+  const files = [];
+  const folder = `${slug}_files`;
+  const taken = new Set();
+  /* The same picture used twice should be written once. */
+  const written = new Map();
+
+  const store = (alt, dataUrl) => {
+    if (written.has(dataUrl)) return written.get(dataUrl);
+    const decoded = dataUrlBytes(dataUrl);
+    if (!decoded?.bytes.length) return null;
+    const ext = IMAGE_EXTENSIONS[decoded.mime] || "png";
+    const stem = fileStem(alt, `image-${files.length + 1}`);
+    let name = `${stem}.${ext}`;
+    for (let n = 2; taken.has(name); n++) name = `${stem}-${n}.${ext}`;
+    taken.add(name);
+    files.push({ name: `${folder}/${name}`, bytes: decoded.bytes });
+    written.set(dataUrl, `${folder}/${name}`);
+    return `${folder}/${name}`;
+  };
+
+  const resolve = imageResolver(note);
+  let text = body.replace(
+    /!\[([^\]]*)\]\(\s*(note-image-\d+\.(?:png|svg))\s*\)/g,
+    (match, alt, token) => {
+      const stored = resolve(token);
+      const path = stored === token ? null : store(alt, stored);
+      return path ? `![${alt}](${path})` : match;
+    }
+  );
+
+  /* Images pasted straight in as data URLs get the same treatment. */
+  text = text.replace(
+    /!\[([^\]]*)\]\(\s*(data:image\/[^)\s][^)]*?)\s*\)/gi,
+    (match, alt, dataUrl) => {
+      const path = store(alt, dataUrl);
+      return path ? `![${alt}](${path})` : match;
+    }
+  );
+
+  return { text, files };
+}
+
+let crcTable = null;
+
+function crc32(bytes) {
+  if (!crcTable) {
+    crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+  }
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+/* A stored (uncompressed) zip: images are already compressed, and this needs
+   no library and no async compression step. */
+function zipBlob(files) {
+  const encoder = new TextEncoder();
+  const now = new Date();
+  const time = (now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1);
+  const date = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const parts = [];
+  const central = [];
+  let offset = 0;
+
+  for (const file of files) {
+    const name = encoder.encode(file.name);
+    const bytes = file.bytes;
+    const crc = crc32(bytes);
+
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);      // version needed to extract
+    local.setUint16(6, 0x0800, true);  // filenames are UTF-8
+    local.setUint16(8, 0, true);       // stored, no compression
+    local.setUint16(10, time, true);
+    local.setUint16(12, date, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, bytes.length, true);
+    local.setUint32(22, bytes.length, true);
+    local.setUint16(26, name.length, true);
+    local.setUint16(28, 0, true);      // no extra field
+    parts.push(new Uint8Array(local.buffer), name, bytes);
+
+    const entry = new DataView(new ArrayBuffer(46));
+    entry.setUint32(0, 0x02014b50, true);
+    entry.setUint16(4, 20, true);
+    entry.setUint16(6, 20, true);
+    entry.setUint16(8, 0x0800, true);
+    entry.setUint16(10, 0, true);
+    entry.setUint16(12, time, true);
+    entry.setUint16(14, date, true);
+    entry.setUint32(16, crc, true);
+    entry.setUint32(20, bytes.length, true);
+    entry.setUint32(24, bytes.length, true);
+    entry.setUint16(28, name.length, true);
+    entry.setUint32(38, 0, true);      // no external attributes
+    entry.setUint32(42, offset, true);
+    central.push(new Uint8Array(entry.buffer), name);
+
+    offset += 30 + name.length + bytes.length;
+  }
+
+  const centralSize = central.reduce((sum, part) => sum + part.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, centralSize, true);
+  end.setUint32(16, offset, true);
+
+  return new Blob([...parts, ...central, new Uint8Array(end.buffer)], { type: "application/zip" });
+}
+
+function saveBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 downloadBtn.addEventListener("click", () => {
   const note = activeNote();
   if (!note) return;
   const heading = note.title.trim();
-  /* The saved file has to stand on its own, so tokens become data URLs. */
-  const resolve = imageResolver(note);
-  const body = note.body.replace(/!\[([^\]]*)\]\((note-image-\d+\.(?:png|svg))\)/g, (match, alt, token) => {
-    const stored = resolve(token);
-    return stored === token ? match : `![${alt}](${stored})`;
-  });
-  const text = heading && !new RegExp(`^#\\s+${heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "m").test(body)
-    ? `# ${heading}\n\n${body}`
-    : body;
   const name = (heading || "note")
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "")
     .slice(0, 60) || "note";
 
-  const url = URL.createObjectURL(new Blob([text || " "], { type: "text/markdown;charset=utf-8" }));
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = `${name}.md`;
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  toast("Downloaded as markdown");
+  const withFiles = markdownWithImageFiles(note, note.body, name);
+  const text = heading && !new RegExp(`^#\\s+${heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "m").test(withFiles.text)
+    ? `# ${heading}\n\n${withFiles.text}`
+    : withFiles.text;
+
+  if (!withFiles.files.length) {
+    saveBlob(new Blob([text || " "], { type: "text/markdown;charset=utf-8" }), `${name}.md`);
+    toast("Downloaded as markdown");
+    return;
+  }
+
+  /* One .zip: the note plus its pictures, which stay linked by a path
+     relative to the note. */
+  const markdown = new TextEncoder().encode(text || " ");
+  saveBlob(zipBlob([{ name: `${name}.md`, bytes: markdown }, ...withFiles.files]), `${name}.zip`);
+  toast(`Downloaded ${name}.zip — unzip it so the pictures stay with the note`, 4200);
 });
 
 themeBtn.addEventListener("click", () => {
