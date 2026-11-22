@@ -654,6 +654,12 @@ function rectsOverlap(a, b) {
   return a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.h && a.y + a.h >= b.y;
 }
 
+function rectContains(outer, inner) {
+  return inner.x >= outer.x && inner.y >= outer.y &&
+    inner.x + inner.w <= outer.x + outer.w &&
+    inner.y + inner.h <= outer.y + outer.h;
+}
+
 function distanceToSegment(px, py, x1, y1, x2, y2) {
   const dx = x2 - x1;
   const dy = y2 - y1;
@@ -831,6 +837,8 @@ export function mountCanvas(opts = {}) {
     stylePanelHead: $("stylePanelHead"),
     stylePanelMin: $("stylePanelMin"),
     textEditor: $("drawTextEditor"),
+    merge: $("drawMerge"),
+    unmerge: $("drawUnmerge"),
     undo: $("drawUndo"),
     redo: $("drawRedo"),
     export: $("drawExport"),
@@ -980,6 +988,33 @@ export function mountCanvas(opts = {}) {
   const keyFor = (slug) => `${STORE_PREFIX}${slug || "scratch"}`;
   const selected = () => state.elements.filter((e) => state.selected.has(e.id));
   const firstSelected = () => selected()[0] || null;
+
+  /* Elements that share a group id are one merged entity. Selecting any of
+     them selects the whole group, so move, copy, delete and styles always
+     apply to the group as a single unit. */
+  const groupMembers = (id) => state.elements.filter((item) => item.group === id);
+
+  function withGroups(ids) {
+    const out = new Set(ids);
+    const groups = new Set();
+    for (const item of state.elements) {
+      if (item.group && out.has(item.id)) groups.add(item.group);
+    }
+    if (groups.size) {
+      for (const item of state.elements) {
+        if (item.group && groups.has(item.group)) out.add(item.id);
+      }
+    }
+    return out;
+  }
+
+  function isMergedSelection(items) {
+    if (items.length < 2) return false;
+    const id = items[0].group;
+    return !!id
+      && items.every((item) => item.group === id)
+      && groupMembers(id).length === items.length;
+  }
 
   function notify(message) {
     if (typeof opts.notify === "function") opts.notify(message);
@@ -1532,6 +1567,9 @@ export function mountCanvas(opts = {}) {
      the selection contained no maths at all. */
   const DRAW_PASTE_MARK = "writing-studio-draw";
   let lastDrawCopy = "";
+  /* Remembers the stack Alt-click is cycling through, so repeated presses at
+     the same spot reach every overlapping element, not just the top two. */
+  let altCycle = null;
   /* Marker written to the system clipboard when canvas elements are copied. */
   let elementClipToken = "";
   let elementClipOnSystem = false;
@@ -3223,7 +3261,11 @@ export function mountCanvas(opts = {}) {
         && (picked[0].type === "line" || picked[0].type === "arrow");
       text = connector
         ? "Drag an end to reconnect · double-click a straight/curved line to add a waypoint · Start/End marks above"
-        : "Drag to move · handles resize · double-click text to edit";
+        : picked.length > 1
+          ? "Drag to move · Merge in the style panel treats the selection as one element · Alt-click a member to reach it alone"
+          : picked[0].group
+            ? "Drag to move · Alt-click to reach one element inside the merged group"
+            : "Drag to move · handles resize · double-click text to edit";
     }
     el.hint.textContent = text;
   }
@@ -3364,10 +3406,15 @@ export function mountCanvas(opts = {}) {
   }
 
   /* Elements that paint their whole box, hiding whatever sits beneath them
-     at this point. */
+     at this point. Only a fully opaque solid fill hides its contents; a
+     hachure fill is full of gaps and a reduced-opacity fill lets the
+     elements inside show through, so clicks pass down to them. */
   function paintsOver(item) {
     if (item.type === "image") return true;
-    return SHAPE_TOOLS.has(item.type) && !!item.fill && item.fillStyle !== "none";
+    return SHAPE_TOOLS.has(item.type)
+      && !!item.fill
+      && item.fillStyle === "solid"
+      && clamp(item.opacity ?? 1, 0, 1) >= 1;
   }
 
   /* A label is picked by its glyph box, never by the tolerance ring around
@@ -3518,6 +3565,18 @@ export function mountCanvas(opts = {}) {
     }
   }
 
+  /* A copied group stays merged, but under a fresh id so the copy is a
+     separate entity from the original. */
+  function remapGroups(copies, sources) {
+    const map = new Map();
+    for (const source of sources) {
+      if (source.group && !map.has(source.group)) map.set(source.group, `group-${uid()}`);
+    }
+    for (const copy of copies) {
+      if (copy.group) copy.group = map.get(copy.group) || copy.group;
+    }
+  }
+
   /* Copies keep their links only when both ends were copied together. */
   function remapBindings(copies, sources) {
     const map = new Map(sources.map((source, i) => [source.id, copies[i].id]));
@@ -3614,7 +3673,7 @@ export function mountCanvas(opts = {}) {
   }
 
   function selectOnly(item) {
-    state.selected = new Set([item.id]);
+    state.selected = withGroups([item.id]);
     syncStyleUI();
     updateHint();
   }
@@ -4008,8 +4067,16 @@ export function mountCanvas(opts = {}) {
       render();
       return;
     }
-    const hits = state.elements.filter((item) => rectsOverlap(r, boundsOf(item)));
-    state.selected = new Set([...a.base, ...hits.map((item) => item.id)]);
+    const hits = state.elements.filter((item) => {
+      const b = boundsOf(item);
+      if (!rectsOverlap(r, b)) return false;
+      /* A marquee drawn wholly inside a see-through frame or a PDF page
+         picks what is inside it, not the container itself, so nested
+         elements can be selected, copied and edited on their own. */
+      const container = item.type === "image" || (SHAPE_TOOLS.has(item.type) && !paintsOver(item));
+      return !(container && rectContains(b, r));
+    });
+    state.selected = withGroups([...a.base, ...hits.map((item) => item.id)]);
     syncStyleUI();
     updateHint();
     render();
@@ -4105,6 +4172,7 @@ export function mountCanvas(opts = {}) {
     if (!value.trim()) {
       state.elements = state.elements.filter((e) => e !== item);
       state.selected.delete(item.id);
+      pruneEmptyGroups();
       if (!wasNew) commitHistory();
       syncStyleUI();
       updateUI();
@@ -4120,6 +4188,9 @@ export function mountCanvas(opts = {}) {
        so without the selection the panel would close and its buttons would
        restyle nothing. Any click on the canvas clears it straight after. */
     if (wasNew) state.selected.add(item.id);
+    /* Editing a label inside a merged group leaves the whole group
+       selected, so the next drag still moves the entity as one. */
+    else if (item.group) state.selected = withGroups([item.id]);
     commitHistory();
     syncStyleUI();
     updateUI();
@@ -4148,6 +4219,18 @@ export function mountCanvas(opts = {}) {
 
   /* --- selection helpers ----------------------------------- */
 
+  /* A group needs at least two elements to mean anything; losing one half
+     leaves the survivor as a normal element. */
+  function pruneEmptyGroups() {
+    const counts = new Map();
+    for (const item of state.elements) {
+      if (item.group) counts.set(item.group, (counts.get(item.group) || 0) + 1);
+    }
+    for (const item of state.elements) {
+      if (item.group && counts.get(item.group) < 2) delete item.group;
+    }
+  }
+
   /* Drop elements and any connector ends that pointed at them. */
   function removeElements(removed) {
     if (!removed.size) return;
@@ -4157,15 +4240,47 @@ export function mountCanvas(opts = {}) {
       if (item.endBinding && removed.has(item.endBinding.id)) item.endBinding = null;
     }
     for (const id of removed) state.selected.delete(id);
+    pruneEmptyGroups();
   }
 
   function deleteSelected() {
     if (!state.selected.size) return;
-    removeElements(new Set(state.selected));
+    removeElements(withGroups(state.selected));
     commitHistory();
     syncStyleUI();
     updateUI();
     render();
+  }
+
+  /* Merge turns every selected element into one entity. Unmerge releases
+     the groups touched by the selection back into individual elements. */
+  function mergeSelected() {
+    const items = selected();
+    if (items.length < 2) return;
+    const group = `group-${uid()}`;
+    for (const item of items) item.group = group;
+    pruneEmptyGroups();
+    commitHistory();
+    syncStyleUI();
+    updateHint();
+    render();
+    notify(`Merged ${items.length} elements · they now move and copy as one`);
+  }
+
+  function unmergeSelected() {
+    const groups = new Set();
+    for (const item of selected()) {
+      if (item.group) groups.add(item.group);
+    }
+    if (!groups.size) return;
+    for (const item of state.elements) {
+      if (item.group && groups.has(item.group)) delete item.group;
+    }
+    commitHistory();
+    syncStyleUI();
+    updateHint();
+    render();
+    notify(groups.size > 1 ? "Unmerged the selected groups" : "Unmerged the selected group");
   }
 
   /* --- eraser ---------------------------------------------- */
@@ -4176,7 +4291,7 @@ export function mountCanvas(opts = {}) {
     const tol = ERASE_RADIUS / state.view.zoom;
     const hits = state.elements.filter((item) => hitTest(item, x, y, tol));
     if (!hits.length) return false;
-    removeElements(new Set(hits.map((item) => item.id)));
+    removeElements(withGroups(hits.map((item) => item.id)));
     return true;
   }
 
@@ -4228,7 +4343,10 @@ export function mountCanvas(opts = {}) {
       y: item.y + dy,
     }));
     remapBindings(copies, source);
+    remapGroups(copies, source);
     state.elements.push(...copies);
+    /* A partly copied group has no siblings, so it stays individual. */
+    pruneEmptyGroups();
     routeBoundArrows();
     state.selected = new Set(copies.map((item) => item.id));
     commitHistory();
@@ -4248,7 +4366,9 @@ export function mountCanvas(opts = {}) {
       y: item.y + 22,
     }));
     remapBindings(copies, items);
+    remapGroups(copies, items);
     state.elements.push(...copies);
+    pruneEmptyGroups();
     routeBoundArrows();
     state.selected = new Set(copies.map((item) => item.id));
     commitHistory();
@@ -5387,19 +5507,42 @@ export function mountCanvas(opts = {}) {
     let hit = hitElementAt(p.x, p.y);
     if (hit && event.altKey && !event.shiftKey) {
       const hits = hitStackAt(p.x, p.y);
-      const at = hits.findIndex((item) => item.id === hit.id);
-      hit = hits[(at + 1) % hits.length] || hit;
+      const same = altCycle
+        && altCycle.ids.length === hits.length
+        && altCycle.ids.every((id, i) => id === hits[i].id)
+        && Math.hypot(altCycle.x - p.x, altCycle.y - p.y) <= 4 / state.view.zoom;
+      const at = hits.length
+        ? (same ? (altCycle.index + 1) % hits.length : (hits.length > 1 ? 1 : 0))
+        : 0;
+      hit = hits[at] || hit;
+      altCycle = { ids: hits.map((item) => item.id), index: at, x: p.x, y: p.y };
+    } else {
+      altCycle = null;
     }
     if (hit) {
       if (event.shiftKey) {
-        if (state.selected.has(hit.id)) state.selected.delete(hit.id);
-        else state.selected.add(hit.id);
+        /* A merged group is added or removed as a whole, never piecemeal. */
+        const ids = withGroups([hit.id]);
+        const allSelected = [...ids].every((id) => state.selected.has(id));
+        for (const id of ids) {
+          if (allSelected) state.selected.delete(id);
+          else state.selected.add(id);
+        }
         syncStyleUI();
         updateHint();
         render();
         return;
       }
-      if (!state.selected.has(hit.id)) selectOnly(hit);
+      /* Alt reaches one element inside a merged group so it can be edited,
+         copied or restyled on its own; a plain click still takes the whole
+         group. */
+      if (event.altKey && hit.group) {
+        state.selected = new Set([hit.id]);
+        syncStyleUI();
+        updateHint();
+      } else if (!state.selected.has(hit.id)) {
+        selectOnly(hit);
+      }
       beginMove(p);
       return;
     }
@@ -6024,7 +6167,9 @@ export function mountCanvas(opts = {}) {
     if (items.length) {
       const types = new Set(items.map((item) => item.type));
       const label = items.length > 1
-        ? `${items.length} selected`
+        ? isMergedSelection(items)
+          ? `Merged · ${items.length} elements`
+          : `${items.length} selected`
         : STYLE_LABELS[items[0].type] || "Selection";
       return { types, label };
     }
@@ -6052,6 +6197,17 @@ export function mountCanvas(opts = {}) {
         ? !visible || !FLOW_STROKES.has(target.strokeStyle)
         : !visible;
     });
+    /* Merge and Unmerge are selection actions rather than styles, so they
+       sit in their own row and appear only when they can do something. */
+    const mergeGroup = el.styles.querySelector('[data-style="merge"]');
+    if (mergeGroup) {
+      const items = selected();
+      const canMerge = items.length > 1 && !isMergedSelection(items);
+      const canUnmerge = items.some((item) => !!item.group);
+      mergeGroup.hidden = !canMerge && !canUnmerge;
+      if (el.merge) el.merge.hidden = !canMerge;
+      if (el.unmerge) el.unmerge.hidden = !canUnmerge;
+    }
     /* A dragged card is measured again after every change, so it stays
        inside the canvas when a taller tool is picked or the window is
        resized. */
@@ -6233,6 +6389,8 @@ export function mountCanvas(opts = {}) {
     el.textAlign.querySelectorAll("button").forEach((b) => {
       b.addEventListener("click", () => applyStyle({ textAlign: b.dataset.align }));
     });
+    el.merge?.addEventListener("click", mergeSelected);
+    el.unmerge?.addEventListener("click", unmergeSelected);
 
     el.opacity.addEventListener("input", (event) => {
       const value = Number(event.target.value) / 100;

@@ -261,11 +261,12 @@ Open the **Draw** tab above the editor. The canvas is built for technical sketch
 
 - Shapes: rectangle, diamond, ellipse, line, arrow, freehand pen, highlighter, and text.
 - Connectors snap to eight anchors on each shape — four corners and four edge midpoints.
-- A transparent shape or frame lets clicks through to the labels and shapes inside it, while its own rim stays selectable. **Alt-click** cycles through overlapping elements, so an element that is completely covered can still be reached.
+- A transparent shape or frame lets clicks through to the labels and shapes inside it, while its own rim stays selectable. Hachure fills and fills with reduced opacity are see-through too, so the elements inside them stay selectable. A marquee drawn inside a frame or PDF page selects its contents rather than the container itself. **Alt-click** cycles through overlapping elements, so an element that is completely covered can still be reached.
 - **Path** offers three line types: **straight**, **curved**, and **elbow**. Elbow draws right-angle routes that leave and enter each shape edge-on, which is what system-design and flowchart diagrams need. The route is recalculated whenever a bound shape moves.
 - **Start** and **End** each take a mark: none, open arrow, filled triangle, bar, or dot.
 - Double-click a straight or curved connector (while selected) to add a waypoint; drag any waypoint handle to reshape it. The two ends stay bound to shapes, waypoints stay free.
 - Shapes and connectors stay linked when you move or resize them.
+- Select two or more elements and choose **Merge** in the style panel to treat them as one entity: clicking, moving, copying, duplicating, nudging, erasing or deleting any part acts on the whole group. **Alt-click** a member to select just that element, so it can be edited, copied or restyled on its own. **Unmerge** splits the group back into individual elements. The grouping is saved with the drawing.
 - Imported PDF pages are rasterised at roughly 300 DPI and **Export area** keeps that density, so a cropped figure stays sharp at full article width.
 - **Edges** can be sharp or rounded; rounded corners survive hand-drawn strokes, fills, and PNG export.
 - Fills support solid, hachure, and cross-hatch styles.

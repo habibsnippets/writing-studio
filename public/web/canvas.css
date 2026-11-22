@@ -407,6 +407,9 @@
 }
 .seg button:last-child { border-right: 0; }
 .seg button:hover { background: var(--wash); color: var(--fg); }
+/* Merge / Unmerge are two actions, not a toggle, so each gets half the row. */
+.seg.merge-actions { width: 100%; }
+.seg.merge-actions button { flex: 1 1 0; }
 .seg button.is-active { background: var(--fg); color: var(--bg); }
 /* Filled arrowhead marks stay visible when the button is inactive. */
 .seg button svg .head-fill { fill: currentColor; }
