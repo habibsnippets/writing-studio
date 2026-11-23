@@ -2289,6 +2289,11 @@ export function mountCanvas(opts = {}) {
     render();
   }
 
+  /* Deleting a note removes its saved scene; nothing else removes scenes. */
+  function dropScene(slug) {
+    try { localStorage.removeItem(keyFor(slug)); } catch {}
+  }
+
   function setSlug(slug, { migrate = false, reset = false } = {}) {
     const next = slug || null;
     const nextKey = keyFor(next);
@@ -3301,6 +3306,20 @@ export function mountCanvas(opts = {}) {
     stage.classList.toggle("is-text", state.tool === "text");
     syncStylePanel();
   }
+
+  /* Excalidraw-style: the shortcut sits in the corner of each tool button. */
+  function addToolKeyBadges() {
+    root.querySelectorAll(".draw-tool[aria-keyshortcuts]").forEach((b) => {
+      if (b.querySelector(".tool-key")) return;
+      const key = (b.getAttribute("aria-keyshortcuts") || "").replace("Shift+", "⇧");
+      const badge = document.createElement("span");
+      badge.className = "tool-key";
+      badge.textContent = key;
+      badge.setAttribute("aria-hidden", "true");
+      b.appendChild(badge);
+    });
+  }
+  addToolKeyBadges();
 
   /* The tools row folds away under the toolbar's chevron so the canvas can
      use the height; the choice is remembered for the next visit. */
@@ -6235,10 +6254,38 @@ export function mountCanvas(opts = {}) {
       return;
     }
 
+    /* Any other text becomes a text element, so pasting never silently does
+       nothing. */
+    if (text) {
+      event.preventDefault();
+      pasteTextElement(text);
+      return;
+    }
+
     if (state.clipboard.length) {
       event.preventDefault();
       pasteClipboard();
     }
+  }
+
+  function pasteTextElement(text) {
+    if (state.editingId) commitText();
+    const { w: vw, h: vh } = stageSize();
+    const item = blankElement("text", wx(vw / 2), wy(vh / 2), 0, 0, state.style);
+    item.text = text.replace(/\r/g, "").slice(0, 5000);
+    refreshTextSize(item);
+    item.x -= item.w / 2;
+    item.y -= item.h / 2;
+    state.elements.push(item);
+    state.selected = new Set([item.id]);
+    state.tool = "select";
+    syncToolUI();
+    syncStyleUI();
+    commitHistory();
+    updateUI();
+    render();
+    scheduleSave();
+    notify("Text pasted");
   }
 
   /* --- dropped images -------------------------------------- */
@@ -6909,5 +6956,5 @@ export function mountCanvas(opts = {}) {
   initEvents();
   setSlug(opts.getSlug?.() || null);
 
-  return { open, close, setSlug, render, fitView };
+  return { open, close, setSlug, dropScene, render, fitView };
 }

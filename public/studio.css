@@ -2254,6 +2254,29 @@ select.site-input {
 
 /* --- fullscreen preview annotations -------------------------- */
 
+/* The line in the editor that a preview click jumped to. */
+.source-flash {
+  position: fixed;
+  z-index: 70;
+  border-radius: 4px;
+  background: rgba(11, 98, 196, 0.14);
+  box-shadow: inset 2px 0 0 rgba(11, 98, 196, 0.55);
+  pointer-events: none;
+  opacity: 0;
+}
+[data-theme="dark"] .source-flash {
+  background: rgba(56, 189, 248, 0.16);
+  box-shadow: inset 2px 0 0 rgba(56, 189, 248, 0.6);
+}
+.source-flash.is-on { animation: sourceFlash 1.3s var(--ease); }
+
+@keyframes sourceFlash {
+  0% { opacity: 0; }
+  12% { opacity: 1; }
+  65% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
 /* A vertical rail down the left edge keeps the text unobstructed. */
 .present-bar {
   position: fixed;

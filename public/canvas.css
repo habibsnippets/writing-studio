@@ -151,6 +151,16 @@
   background: none;
   color: var(--fg-dim);
 }
+.draw-tool { position: relative; }
+.tool-key {
+  position: absolute;
+  right: 2px;
+  bottom: 0;
+  font: 600 7px/1 var(--mono);
+  opacity: 0.55;
+  pointer-events: none;
+}
+.draw-tool.is-active .tool-key { opacity: 0.85; }
 .draw-tool svg,
 .draw-icon svg,
 .draw-export-btn svg {

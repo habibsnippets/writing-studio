@@ -1312,7 +1312,35 @@ function findImageOffset(source, image) {
   return -1;
 }
 
-function sourceOffsetForPreviewNode(node, doc) {
+function wordAtPreviewPoint(doc, x, y, block) {
+  let node = null;
+  let offset = 0;
+  if (doc.caretPositionFromPoint) {
+    const position = doc.caretPositionFromPoint(x, y);
+    if (position) {
+      node = position.offsetNode;
+      offset = position.offset;
+    }
+  } else if (doc.caretRangeFromPoint) {
+    const range = doc.caretRangeFromPoint(x, y);
+    if (range) {
+      node = range.startContainer;
+      offset = range.startOffset;
+    }
+  }
+  if (!node || node.nodeType !== Node.TEXT_NODE || !block.contains(node)) return "";
+
+  const value = node.nodeValue || "";
+  const isWordChar = (ch) => /[\p{L}\p{N}_'-]/u.test(ch);
+  let from = Math.min(offset, value.length);
+  let to = from;
+  while (from > 0 && isWordChar(value[from - 1])) from -= 1;
+  while (to < value.length && isWordChar(value[to])) to += 1;
+  const word = value.slice(from, to);
+  return word.length >= 2 ? word : "";
+}
+
+function sourceOffsetForPreviewNode(node, doc, point) {
   const source = el.editor.value;
   if (!source) return -1;
 
@@ -1338,7 +1366,14 @@ function sourceOffsetForPreviewNode(node, doc) {
   const blocks = [...(doc.body?.querySelectorAll(SYNC_BLOCK_SELECTOR) || [])];
   const index = blocks.indexOf(block);
   if (index >= 0 && blocks.length > 1) fraction = index / (blocks.length - 1);
-  return findTextOffset(source, text, fraction);
+  const offset = findTextOffset(source, text, fraction);
+  if (offset < 0 || !point) return offset;
+
+  /* The exact word saves a jump to the top of a long paragraph. */
+  const word = wordAtPreviewPoint(doc, point.clientX, point.clientY, block);
+  if (!word) return offset;
+  const near = source.slice(offset, offset + Math.max(240, text.length * 2)).indexOf(word);
+  return near >= 0 ? offset + near : offset;
 }
 
 function jumpEditorToOffset(offset) {
@@ -1358,6 +1393,30 @@ function jumpEditorToOffset(offset) {
   const line = text.slice(0, caret).split("\n").length - 1;
   const top = padTop + line * lineHeight - el.editor.clientHeight / 2 + lineHeight;
   el.editor.scrollTop = Math.max(0, top);
+  flashEditorLine(padTop + line * lineHeight - el.editor.scrollTop, lineHeight);
+}
+
+let sourceFlashEl = null;
+
+function flashEditorLine(topInEditor, lineHeight) {
+  const rect = el.editor.getBoundingClientRect();
+  if (rect.width < 1 || rect.height < 1) return;
+
+  if (!sourceFlashEl) {
+    sourceFlashEl = document.createElement("div");
+    sourceFlashEl.className = "source-flash";
+    sourceFlashEl.setAttribute("aria-hidden", "true");
+    document.body.appendChild(sourceFlashEl);
+  }
+
+  const top = Math.min(Math.max(0, topInEditor), Math.max(0, rect.height - lineHeight));
+  sourceFlashEl.style.left = `${rect.left}px`;
+  sourceFlashEl.style.top = `${rect.top + top}px`;
+  sourceFlashEl.style.width = `${rect.width}px`;
+  sourceFlashEl.style.height = `${lineHeight}px`;
+  sourceFlashEl.classList.remove("is-on");
+  void sourceFlashEl.offsetWidth;
+  sourceFlashEl.classList.add("is-on");
 }
 
 function initPreviewSync() {
@@ -1376,7 +1435,7 @@ function initPreviewSync() {
     if (event.type === "click" && event.detail === 1 && win.getSelection?.()?.toString().trim()) return;
     const node = event.target;
     if (!(node instanceof win.Element)) return;
-    const offset = sourceOffsetForPreviewNode(node, doc);
+    const offset = sourceOffsetForPreviewNode(node, doc, event);
     if (offset < 0) return;
     jumpEditorToOffset(offset);
   };
@@ -1856,9 +1915,11 @@ async function remove() {
   const ok = confirm(`Delete “${state.meta.title}”?\n\nThis removes the markdown, its images and the built page from the repo.`);
   if (!ok) return;
 
+  const sceneSlug = state.meta.path || state.meta.id || state.meta.slug;
   try {
     const data = await postJson("/api/delete", { slug: state.meta.slug });
     resetEditor(null, "local");
+    canvasStudio.dropScene(sceneSlug);
     await refreshList();
     showBanner("note", `<strong>Deleted.</strong> ${builtLine(data.output)} — the files are gone; push to finish.`);
   } catch (err) {
@@ -1988,6 +2049,7 @@ async function removeNote(notePath) {
     await postJson("/api/notes/delete", { path: notePath });
     const wasOpen = state.source === "note" && state.meta?.path === notePath;
     if (wasOpen) resetEditor(null, null);
+    canvasStudio.dropScene(notePath);
     await refreshList();
     toast("Private note deleted");
   } catch (err) {
