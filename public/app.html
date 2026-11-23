@@ -307,9 +307,13 @@
               Stickers
             </button>
 
-            <button class="btn btn-primary draw-export-btn" id="drawExport" type="button">
+            <button class="btn draw-export-btn" id="drawExport" type="button" title="Crop a region of the canvas and save it to the post">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/></svg>
               Export area
+            </button>
+            <button class="btn btn-primary draw-export-btn draw-export-scene-btn" id="drawExportScene" type="button" title="Export the whole canvas as a high-resolution PNG or JPG">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5"/><path d="M4 16v3.5h16V16"/></svg>
+              Export canvas
             </button>
           </div>
 
@@ -565,6 +569,34 @@
                 <button class="btn" id="exportInsert" type="button" hidden>Insert</button>
                 <button class="linkish" id="exportRetake" type="button">Retake</button>
                 <button class="linkish" id="exportCancel" type="button">Cancel</button>
+              </div>
+            </div>
+
+            <div class="export-panel export-scene-panel" id="sceneExportPanel" hidden>
+              <div class="export-thumb-wrap"><img id="sceneExportThumb" alt="Whole canvas preview"></div>
+              <div class="export-info">
+                <span class="export-title" id="sceneExportTitle">Whole canvas</span>
+                <code id="sceneExportMeta">PNG · lossless</code>
+              </div>
+              <div class="export-scene-options">
+                <div class="seg" id="sceneExportFormats" role="group" aria-label="Image format">
+                  <button type="button" data-format="png" class="is-active" title="PNG — lossless, best quality">PNG</button>
+                  <button type="button" data-format="jpg" title="JPG — smaller file, slight compression">JPG</button>
+                </div>
+                <div class="seg" id="sceneExportScales" role="group" aria-label="Resolution">
+                  <button type="button" data-scale="1" title="1× — screen size">1×</button>
+                  <button type="button" data-scale="2" class="is-active" title="2× — sharp on retina screens">2×</button>
+                  <button type="button" data-scale="3" title="3× — print quality">3×</button>
+                </div>
+                <div class="seg" id="sceneExportBackgrounds" role="group" aria-label="Background">
+                  <button type="button" data-bg="paper" class="is-active" title="Fill the image with the canvas paper colour">Paper</button>
+                  <button type="button" data-bg="transparent" title="Leave the background transparent (PNG only)">Transparent</button>
+                </div>
+              </div>
+              <div class="export-actions">
+                <button class="btn btn-primary" id="sceneExportDownload" type="button">Download PNG</button>
+                <button class="btn" id="sceneExportCopy" type="button">Copy image</button>
+                <button class="linkish" id="sceneExportCancel" type="button">Cancel</button>
               </div>
             </div>
 

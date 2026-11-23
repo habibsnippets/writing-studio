@@ -846,6 +846,7 @@ export function mountCanvas(opts = {}) {
     undo: $("drawUndo"),
     redo: $("drawRedo"),
     export: $("drawExport"),
+    exportScene: $("drawExportScene"),
     strokeSwatches: $("strokeSwatches"),
     fillSwatches: $("fillSwatches"),
     strokeCustom: $("strokeCustom"),
@@ -883,6 +884,16 @@ export function mountCanvas(opts = {}) {
     exportInsert: $("exportInsert"),
     exportRetake: $("exportRetake"),
     exportCancel: $("exportCancel"),
+    sceneExportPanel: $("sceneExportPanel"),
+    sceneExportThumb: $("sceneExportThumb"),
+    sceneExportTitle: $("sceneExportTitle"),
+    sceneExportMeta: $("sceneExportMeta"),
+    sceneExportFormats: $("sceneExportFormats"),
+    sceneExportScales: $("sceneExportScales"),
+    sceneExportBackgrounds: $("sceneExportBackgrounds"),
+    sceneExportDownload: $("sceneExportDownload"),
+    sceneExportCopy: $("sceneExportCopy"),
+    sceneExportCancel: $("sceneExportCancel"),
     imageTrigger: $("drawImage"),
     imageInput: $("imageInput"),
     stickers: $("drawStickers"),
@@ -2270,6 +2281,7 @@ export function mountCanvas(opts = {}) {
     state.exportRect = null;
     state.exportMarkdown = "";
     el.exportPanel.hidden = true;
+    el.sceneExportPanel.hidden = true;
     closeTextEditor();
     resetHistory();
     syncStyleUI();
@@ -2310,6 +2322,7 @@ export function mountCanvas(opts = {}) {
       state.exportRect = null;
       state.exportMarkdown = "";
       el.exportPanel.hidden = true;
+      el.sceneExportPanel.hidden = true;
       closeTextEditor();
       state.slug = next;
       state.key = nextKey;
@@ -3308,6 +3321,7 @@ export function mountCanvas(opts = {}) {
     updateHint();
     el.export.disabled = state.elements.length === 0;
     el.export.setAttribute("aria-pressed", String(state.exportMode));
+    if (el.exportScene) el.exportScene.disabled = state.elements.length === 0;
   }
 
   /* Excalidraw-style: the shortcut sits in the corner of each tool button. */
@@ -4433,12 +4447,16 @@ export function mountCanvas(opts = {}) {
   const EXPORT_MAX_PIXELS = 24_000_000;
   const EXPORT_MAX_EDGE = 8192;
 
-  function renderCrop(rect, scale = EXPORT_MIN_SCALE, opts = {}) {
+  function cropScaleFor(rect, desired) {
+    let s = desired;
     const area = Math.max(1, rect.w * rect.h);
-    let s = scale;
     if (area * s * s > EXPORT_MAX_PIXELS) s = Math.sqrt(EXPORT_MAX_PIXELS / area);
     s = Math.min(s, EXPORT_MAX_EDGE / Math.max(1, rect.w), EXPORT_MAX_EDGE / Math.max(1, rect.h));
-    s = Math.max(0.2, s);
+    return Math.max(0.2, s);
+  }
+
+  function renderCrop(rect, scale = EXPORT_MIN_SCALE, opts = {}) {
+    const s = cropScaleFor(rect, scale);
 
     const out = document.createElement("canvas");
     out.width = Math.max(1, Math.round(rect.w * s));
@@ -4447,6 +4465,10 @@ export function mountCanvas(opts = {}) {
     g.imageSmoothingEnabled = true;
     g.imageSmoothingQuality = "high";
     g.setTransform(s, 0, 0, s, -rect.x * s, -rect.y * s);
+    if (opts.background) {
+      g.fillStyle = opts.background;
+      g.fillRect(rect.x, rect.y, rect.w, rect.h);
+    }
     for (const item of state.elements) {
       drawElement(g, item, {
         skipStroke: !!opts.skipFlow && isFlowAnimated(item),
@@ -4477,6 +4499,155 @@ export function mountCanvas(opts = {}) {
       if (natural > 0) density = Math.max(density, natural / item.w);
     }
     return clamp(Math.max(EXPORT_MIN_SCALE, onScreen, density), EXPORT_MIN_SCALE, EXPORT_MAX_SCALE);
+  }
+
+  /* --- whole-canvas export ---------------------------------- */
+
+  /* Excalidraw-style image export: the entire drawing, not a dragged box.
+     The scene is re-rendered from scratch at the chosen density, so nothing
+     is upscaled from a screenshot and lines and text stay sharp. */
+  const SCENE_EXPORT_PADDING = 24;
+  const sceneExport = { format: "png", scale: 2, background: "paper" };
+
+  function paperColor() {
+    const css = getComputedStyle(document.documentElement).getPropertyValue("--panel-hi").trim();
+    return css || (isDarkTheme() ? "#121218" : "#fffdf7");
+  }
+
+  function sceneRect() {
+    if (!state.elements.length) return null;
+    const b = unionBounds(state.elements);
+    return {
+      x: b.x - SCENE_EXPORT_PADDING,
+      y: b.y - SCENE_EXPORT_PADDING,
+      w: b.w + SCENE_EXPORT_PADDING * 2,
+      h: b.h + SCENE_EXPORT_PADDING * 2,
+    };
+  }
+
+  /* Screen density is irrelevant here: the canvas is redrawn, so the chosen
+     multiplier is output pixels per drawing unit. Imported images still ask
+     for their own density so a PDF page is never flattened below its source. */
+  function sceneExportScale(rect) {
+    let density = 0;
+    for (const item of state.elements) {
+      if (item.type !== "image" || !item.src || item.w <= 0) continue;
+      const img = drawableImage(item.src);
+      const natural = img?.naturalWidth || 0;
+      if (natural > 0) density = Math.max(density, natural / item.w);
+    }
+    return clamp(Math.max(sceneExport.scale, density), 1, EXPORT_MAX_SCALE);
+  }
+
+  function sceneExportSize(rect) {
+    const s = cropScaleFor(rect, sceneExportScale(rect));
+    return { w: Math.max(1, Math.round(rect.w * s)), h: Math.max(1, Math.round(rect.h * s)) };
+  }
+
+  function sceneExportBlob(format = sceneExport.format) {
+    const rect = sceneRect();
+    if (!rect) return Promise.reject(new Error("Draw something first"));
+    return Promise.all([ensureExportFonts(), ensureImages()]).then(() => {
+      const jpg = format === "jpg";
+      /* JPEG has no alpha channel, so it always gets the paper colour. */
+      const background = jpg || sceneExport.background === "paper" ? paperColor() : null;
+      const out = renderCrop(rect, sceneExportScale(rect), { background });
+      return new Promise((resolve, reject) => {
+        out.toBlob((blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error("Could not render the image"));
+        }, jpg ? "image/jpeg" : "image/png", jpg ? 0.95 : undefined);
+      });
+    });
+  }
+
+  function updateSceneExportUI() {
+    const rect = sceneRect();
+    const png = sceneExport.format === "png";
+    /* Transparency is a PNG feature here; picking JPG falls back to paper. */
+    if (!png) sceneExport.background = "paper";
+
+    el.sceneExportFormats.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.format === sceneExport.format);
+    });
+    el.sceneExportScales.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("is-active", Number(b.dataset.scale) === sceneExport.scale);
+    });
+    el.sceneExportBackgrounds.querySelectorAll("button").forEach((b) => {
+      b.classList.toggle("is-active", b.dataset.bg === sceneExport.background);
+      b.disabled = b.dataset.bg === "transparent" && !png;
+    });
+    el.sceneExportDownload.textContent = png ? "Download PNG" : "Download JPG";
+    if (!rect) return;
+
+    const thumbScale = Math.min(1, 150 / Math.max(1, rect.w), 110 / Math.max(1, rect.h));
+    el.sceneExportThumb.src = renderCrop(rect, thumbScale, {
+      background: png && sceneExport.background === "transparent" ? null : paperColor(),
+    }).toDataURL("image/png");
+    const size = sceneExportSize(rect);
+    el.sceneExportMeta.textContent = `${size.w} × ${size.h} px · ${png ? "PNG (lossless)" : "JPG (95%)"}`;
+  }
+
+  async function openSceneExport() {
+    if (!state.elements.length) {
+      notify("Draw something first");
+      return;
+    }
+    if (state.editingId) commitText();
+    if (state.exportMode) cancelExport();
+    el.exportPanel.hidden = true;
+    updateSceneExportUI();
+    el.sceneExportPanel.hidden = false;
+    updateHint();
+    /* The preview and the export both need the diagram fonts and decoded
+       images, so the thumbnail is refreshed once they are ready. */
+    try { await Promise.all([ensureExportFonts(), ensureImages()]); } catch {}
+    if (!el.sceneExportPanel.hidden) updateSceneExportUI();
+  }
+
+  function closeSceneExport() {
+    if (el.sceneExportPanel.hidden) return;
+    el.sceneExportPanel.hidden = true;
+    updateHint();
+    canvas.focus({ preventScroll: true });
+  }
+
+  async function downloadSceneExport() {
+    el.sceneExportDownload.disabled = true;
+    try {
+      const blob = await sceneExportBlob();
+      const jpg = sceneExport.format === "jpg";
+      const d = new Date();
+      const pad = (n) => String(n).padStart(2, "0");
+      const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `canvas-${stamp}.${jpg ? "jpg" : "png"}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      notify(`${jpg ? "JPG" : "PNG"} downloaded · ${el.sceneExportMeta.textContent}`);
+    } catch (err) {
+      notify(err.message || "Could not export the canvas");
+    } finally {
+      el.sceneExportDownload.disabled = false;
+    }
+  }
+
+  async function copySceneExport() {
+    try {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+        throw new Error("This browser cannot copy images — use Download instead");
+      }
+      /* The clipboard always gets the lossless version. */
+      const blob = await sceneExportBlob("png");
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+      notify("Canvas PNG copied to the clipboard");
+    } catch (err) {
+      notify(err.message || "Could not copy the image");
+    }
   }
 
   function cropBlob() {
@@ -4637,6 +4808,7 @@ export function mountCanvas(opts = {}) {
       return;
     }
     if (state.editingId) commitText();
+    el.sceneExportPanel.hidden = true;
     state.exportMode = true;
     state.exportRect = null;
     state.exportMarkdown = "";
@@ -5980,6 +6152,8 @@ export function mountCanvas(opts = {}) {
       event.preventDefault();
       if (el.aiExplainCard && !el.aiExplainCard.hidden) {
         closeAiExplainCard();
+      } else if (!el.sceneExportPanel.hidden) {
+        closeSceneExport();
       } else if (abortGesture()) {
         /* The in-flight shape/arrow is gone and the select tool is back. */
       } else if (state.tool === "ai" || state.tool === "quote") {
@@ -6530,6 +6704,28 @@ export function mountCanvas(opts = {}) {
     el.undo.addEventListener("click", undo);
     el.redo.addEventListener("click", redo);
     el.export.addEventListener("click", beginExport);
+    el.exportScene.addEventListener("click", openSceneExport);
+    el.sceneExportFormats.querySelectorAll("button").forEach((b) => {
+      b.addEventListener("click", () => {
+        sceneExport.format = b.dataset.format;
+        updateSceneExportUI();
+      });
+    });
+    el.sceneExportScales.querySelectorAll("button").forEach((b) => {
+      b.addEventListener("click", () => {
+        sceneExport.scale = Number(b.dataset.scale);
+        updateSceneExportUI();
+      });
+    });
+    el.sceneExportBackgrounds.querySelectorAll("button").forEach((b) => {
+      b.addEventListener("click", () => {
+        sceneExport.background = b.dataset.bg;
+        updateSceneExportUI();
+      });
+    });
+    el.sceneExportDownload.addEventListener("click", downloadSceneExport);
+    el.sceneExportCopy.addEventListener("click", copySceneExport);
+    el.sceneExportCancel.addEventListener("click", closeSceneExport);
 
     el.zoomOut.addEventListener("click", () => zoomBy(1 / 1.2));
     el.zoomIn.addEventListener("click", () => zoomBy(1.2));
@@ -6548,6 +6744,7 @@ export function mountCanvas(opts = {}) {
     window.addEventListener("themechange", () => {
       const editing = state.elements.find((item) => item.id === state.editingId);
       if (editing) positionTextEditor(editing);
+      if (el.sceneExportPanel && !el.sceneExportPanel.hidden) updateSceneExportUI();
       render();
     });
     document.addEventListener("visibilitychange", () => {
@@ -6783,6 +6980,7 @@ export function mountCanvas(opts = {}) {
     state.bindHover = null;
     state.bindAnchor = null;
     if (state.exportMode) cancelExport();
+    if (el.sceneExportPanel && !el.sceneExportPanel.hidden) el.sceneExportPanel.hidden = true;
     updateCursor();
   }
 
