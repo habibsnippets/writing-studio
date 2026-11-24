@@ -1252,6 +1252,12 @@ async function serveStatic(res, url) {
     return res.end();
   }
 
+  // 2c. Tablet pad page paired from the online studio's drawing canvas.
+  //     Vercel's cleanUrls serves the same file at /pad.
+  if (pathname === "/pad" || pathname === "/pad/") {
+    return serveFile(res, path.join(PUBLIC, "pad.html"));
+  }
+
   // 3. Compatibility alias for /tools/studio/*
   if (pathname.startsWith("/tools/studio/")) {
     const sub = pathname.replace(/^\/tools\/studio\//, "");

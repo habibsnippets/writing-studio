@@ -3249,6 +3249,7 @@ export function mountCanvas(opts = {}) {
     drawMarquee();
     drawExportOverlay();
     drawAiSelectOverlay();
+    drawPadRegion();
     drawFlow();
     syncFlowLoop();
     drawLaser();
@@ -6948,6 +6949,380 @@ export function mountCanvas(opts = {}) {
     }
   }
 
+  /* --- tablet pad link --------------------------------------
+
+     A paired tablet sends gestures as normalised coordinates over the
+     visible canvas. They arrive here as the same scene elements a local
+     pointer would create, so the pad can use every drawing tool and the
+     result is saved, undoable and exportable like any other ink. */
+
+  const PAD_TOOLS = new Set([
+    "select", "hand", "pen", "highlight", "eraser", "laser", "text",
+    "rect", "diamond", "ellipse", "line", "arrow",
+  ]);
+  const PAD_DRAW_TOOLS = new Set([
+    "pen", "highlight", "rect", "diamond", "ellipse", "line", "arrow",
+  ]);
+  const pad = { gesture: null, aspect: null };
+
+  /* The tablet's surface is fitted into the visible canvas at its own aspect
+     ratio, so a circle drawn on the pad is a circle on the screen even when
+     the two screens have different shapes. The margins stay empty. */
+  function padRegion() {
+    const width = Math.max(1, canvas.clientWidth);
+    const height = Math.max(1, canvas.clientHeight);
+    const aspect = Number(pad.aspect) > 0 ? Number(pad.aspect) : width / height;
+    let w = width;
+    let h = w / aspect;
+    if (h > height) {
+      h = height;
+      w = h * aspect;
+    }
+    return { x: (width - w) / 2, y: (height - h) / 2, w, h };
+  }
+
+  function padPoint(nx, ny) {
+    const r = padRegion();
+    const px = r.x + clamp(Number(nx), 0, 1) * r.w;
+    const py = r.y + clamp(Number(ny), 0, 1) * r.h;
+    return { px, py, x: wx(px), y: wy(py) };
+  }
+
+  function setPadAspect(value) {
+    const aspect = Number(value);
+    pad.aspect = Number.isFinite(aspect) && aspect > 0 ? aspect : null;
+    if (state.isOpen) render();
+  }
+
+  function drawPadRegion() {
+    if (!pad.aspect || !state.isOpen || state.exportMode) return;
+    const r = padRegion();
+    ctx.save();
+    ctx.setLineDash([5, 6]);
+    ctx.strokeStyle = isDarkTheme() ? "rgba(255, 255, 255, 0.13)" : "rgba(72, 58, 34, 0.17)";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(r.x + 0.5, r.y + 0.5, Math.max(0, r.w - 1), Math.max(0, r.h - 1));
+    ctx.restore();
+  }
+
+  /* The pad only ever gets paint values the canvas already understands;
+     anything malformed falls back to the studio's current style. */
+  function padStyle(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    const color = (value, fallback) =>
+      typeof value === "string" && /^#[0-9a-f]{3,8}$/i.test(value) ? value : fallback;
+    const number = (value, fallback) =>
+      Number.isFinite(Number(value)) ? Number(value) : fallback;
+    return {
+      ...state.style,
+      stroke: color(src.stroke, state.style.stroke),
+      fill: color(src.fill, state.style.fill),
+      fillStyle: ["none", "solid", "hachure"].includes(src.fillStyle) ? src.fillStyle : "none",
+      strokeWidth: clamp(number(src.strokeWidth, state.style.strokeWidth), 1, 48),
+      strokeStyle: ["solid", "dashed", "dotted"].includes(src.strokeStyle)
+        ? src.strokeStyle
+        : "solid",
+      opacity: clamp(number(src.opacity, 1), 0.05, 1),
+      roughness: clamp(number(src.roughness, 1), 0, 2),
+      fontSize: clamp(number(src.fontSize, state.style.fontSize), 8, 96),
+      fontFamily: ["sans", "mono", "serif", "hand"].includes(src.fontFamily)
+        ? src.fontFamily
+        : state.style.fontFamily,
+      strokeTheme: currentTheme(),
+      fillTheme: currentTheme(),
+    };
+  }
+
+  function padPoints(pts) {
+    const out = [];
+    if (!Array.isArray(pts)) return out;
+    for (let i = 0; i + 1 < pts.length; i += 2) out.push(padPoint(pts[i], pts[i + 1]));
+    return out;
+  }
+
+  function padBegin(msg) {
+    if (!state.isOpen || state.exportMode) return false;
+    const tool = msg?.tool;
+    if (!PAD_TOOLS.has(tool)) return false;
+    if (state.editingId) commitText();
+    if (state.pending) cancelPendingDraw();
+    finishPadGesture();
+
+    const p = padPoint(msg.x, msg.y);
+
+    if (tool === "text") return padText(msg, p);
+
+    if (tool === "laser") {
+      state.laser.pressed = true;
+      state.laser.stroke += 1;
+      pad.gesture = { kind: "laser", id: String(msg.id ?? "") };
+      addLaserPoint(p.x, p.y, p.px, p.py);
+      return true;
+    }
+
+    if (tool === "eraser") {
+      pad.gesture = {
+        kind: "erase",
+        id: String(msg.id ?? ""),
+        last: p,
+        erased: eraseAtPoint(p.x, p.y),
+      };
+      updateCount();
+      render();
+      return true;
+    }
+
+    if (tool === "select") {
+      const hit = hitElementAt(p.x, p.y);
+      if (hit) {
+        if (!state.selected.has(hit.id)) selectOnly(hit);
+        pad.gesture = {
+          kind: "move",
+          id: String(msg.id ?? ""),
+          start: p,
+          items: selected().map((item) => ({ id: item.id, x: item.x, y: item.y })),
+          moved: false,
+        };
+        updateHint();
+        render();
+      } else {
+        state.selected.clear();
+        syncStyleUI();
+        updateHint();
+        render();
+        pad.gesture = { kind: "select-empty", id: String(msg.id ?? "") };
+      }
+      return true;
+    }
+
+    if (tool === "hand") {
+      pad.gesture = {
+        kind: "pan",
+        id: String(msg.id ?? ""),
+        start: p,
+        view: { ...state.view },
+      };
+      return true;
+    }
+
+    if (!PAD_DRAW_TOOLS.has(tool)) return false;
+
+    const style = padStyle(msg.style);
+    const item = blankElement(tool, p.x, p.y, 0, 0, style);
+    state.elements.push(item);
+    state.selected.clear();
+    pad.gesture = { kind: "draw", id: String(msg.id ?? ""), tool, item, start: p };
+    updateCount();
+    render();
+    return true;
+  }
+
+  function padMove(msg) {
+    const g = pad.gesture;
+    if (!g || g.id !== String(msg?.id ?? "")) return false;
+
+    if (g.kind === "laser") {
+      for (const p of padPoints(msg.pts)) addLaserPoint(p.x, p.y, p.px, p.py);
+      return true;
+    }
+
+    if (g.kind === "erase") {
+      let changed = false;
+      for (const p of padPoints(msg.pts)) {
+        if (eraseAlong(g.last, p)) changed = true;
+        g.last = p;
+      }
+      if (changed) g.erased = true;
+      updateCount();
+      render();
+      return true;
+    }
+
+    if (g.kind === "pan") {
+      const pts = padPoints(msg.pts);
+      const p = pts[pts.length - 1];
+      if (!p) return true;
+      state.view.x = g.view.x - (p.px - g.start.px) / state.view.zoom;
+      state.view.y = g.view.y - (p.py - g.start.py) / state.view.zoom;
+      render();
+      return true;
+    }
+
+    if (g.kind === "move") {
+      const pts = padPoints(msg.pts);
+      const p = pts[pts.length - 1];
+      if (!p) return true;
+      let dx = p.x - g.start.x;
+      let dy = p.y - g.start.y;
+      if (!g.moved && Math.hypot(dx, dy) * state.view.zoom < 3) return true;
+      for (const original of g.items) {
+        const item = state.elements.find((e) => e.id === original.id);
+        if (!item) continue;
+        item.x = original.x + dx;
+        item.y = original.y + dy;
+        if ((item.type === "line" || item.type === "arrow") && Math.abs(dx) + Math.abs(dy) > 0.5) {
+          item.startBinding = null;
+          item.endBinding = null;
+        }
+      }
+      g.moved = true;
+      routeBoundArrows();
+      render();
+      return true;
+    }
+
+    if (g.kind === "draw") {
+      if (!state.elements.includes(g.item)) {
+        pad.gesture = null;
+        return false;
+      }
+      const pts = padPoints(msg.pts);
+      if (!pts.length) return true;
+      const p = pts[pts.length - 1];
+      const item = g.item;
+
+      if (item.type === "pen" || item.type === "highlight") {
+        const start = g.start;
+        const step = 1.5 / state.view.zoom;
+        for (const next of pts) {
+          const x = next.x - start.x;
+          const y = next.y - start.y;
+          const last = item.points[item.points.length - 1];
+          if (!last || Math.hypot(x - last.x, y - last.y) >= step) item.points.push({ x, y });
+        }
+      } else if (item.type === "line" || item.type === "arrow") {
+        setLinePoints(item, [g.start, p]);
+      } else {
+        item.x = Math.min(g.start.x, p.x);
+        item.y = Math.min(g.start.y, p.y);
+        item.w = Math.abs(p.x - g.start.x);
+        item.h = Math.abs(p.y - g.start.y);
+      }
+      render();
+      return true;
+    }
+
+    return false;
+  }
+
+  /* Finalise whatever the tablet started: keep partial ink when a connection
+     drops, and make sure a completed stroke becomes one undo step. */
+  function finishPadGesture({ commit = true } = {}) {
+    const g = pad.gesture;
+    pad.gesture = null;
+    if (!g) return;
+
+    if (g.kind === "draw") {
+      const item = g.item;
+      if (!state.elements.includes(item)) return;
+      if (item.type === "pen" || item.type === "highlight") {
+        setLinePoints(item, absPoints(item));
+      } else if (item.type === "line" || item.type === "arrow") {
+        const pts = absPoints(item);
+        const start = pts[0];
+        const end = pts[pts.length - 1];
+        if (!start || !end || Math.hypot(end.x - start.x, end.y - start.y) < 4) {
+          setLinePoints(item, [start || g.start, { x: (start || g.start).x + 180, y: (start || g.start).y }]);
+        } else {
+          setLinePoints(item, [start, end]);
+        }
+      } else {
+        if (item.w < 4) item.w = 160;
+        if (item.h < 4) item.h = 100;
+      }
+      state.selected.clear();
+      if (commit) commitHistory();
+      scheduleSave();
+    } else if (g.kind === "erase") {
+      if (g.erased && commit) commitHistory();
+      if (g.erased) scheduleSave();
+    } else if (g.kind === "laser") {
+      releaseLaser();
+    } else if (g.kind === "move") {
+      if (g.moved && commit) commitHistory();
+      if (g.moved) scheduleSave();
+    } else if (g.kind === "pan") {
+      scheduleSave();
+    }
+
+    updateCount();
+    updateUI();
+    render();
+  }
+
+  function padEnd(msg) {
+    const g = pad.gesture;
+    if (!g || g.id !== String(msg?.id ?? "")) return false;
+    finishPadGesture();
+    return true;
+  }
+
+  function padText(msg, point = null) {
+    if (!state.isOpen || state.exportMode) return false;
+    const text = String(msg?.text ?? "")
+      .replace(/\r/g, "")
+      .slice(0, 5000)
+      .trim();
+    if (!text) return false;
+    const p = point || padPoint(msg.x, msg.y);
+    const item = blankElement("text", p.x, p.y, 0, 0, padStyle(msg.style));
+    item.text = text;
+    refreshTextSize(item);
+    state.elements.push(item);
+    state.selected.clear();
+    commitHistory();
+    updateUI();
+    render();
+    scheduleSave();
+    return true;
+  }
+
+  function padClear() {
+    finishPadGesture();
+    if (state.editingId) commitText();
+    if (!state.elements.length) return false;
+    state.elements = [];
+    state.selected.clear();
+    state.draft = null;
+    state.action = null;
+    state.pending = null;
+    clearLaser();
+    commitHistory();
+    updateCount();
+    updateUI();
+    render();
+    scheduleSave();
+    return true;
+  }
+
+  /* The palette the pad starts from: resolved for the current theme so a
+     light-ink studio does not hand the tablet an invisible black. */
+  function padWelcome() {
+    return {
+      theme: currentTheme(),
+      style: {
+        stroke: themedColor(state.style.stroke, state.style.strokeTheme, currentTheme()),
+        fill: themedColor(state.style.fill, state.style.fillTheme, currentTheme()),
+        fillStyle: state.style.fillStyle,
+        strokeWidth: state.style.strokeWidth,
+      },
+    };
+  }
+
+  const padBridge = {
+    begin: padBegin,
+    move: padMove,
+    end: padEnd,
+    finish: finishPadGesture,
+    text: padText,
+    clear: padClear,
+    undo: () => { finishPadGesture(); undo(); },
+    redo: () => { finishPadGesture(); redo(); },
+    welcome: padWelcome,
+    setAspect: setPadAspect,
+    isOpen: () => state.isOpen,
+  };
+
   /* --- public surface -------------------------------------- */
 
   async function open({ focus = true } = {}) {
@@ -6967,6 +7342,7 @@ export function mountCanvas(opts = {}) {
   }
 
   function close() {
+    finishPadGesture({ commit: true });
     if (state.editingId) commitText();
     closePdfPanel({ focus: false });
     clearLaser();
@@ -6989,5 +7365,5 @@ export function mountCanvas(opts = {}) {
   initEvents();
   setSlug(opts.getSlug?.() || null);
 
-  return { open, close, setSlug, dropScene, render, fitView };
+  return { open, close, setSlug, dropScene, render, fitView, pad: padBridge };
 }

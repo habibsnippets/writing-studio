@@ -6,7 +6,8 @@
    canvas engine is the same one the local app uses.
    ============================================================ */
 
-import { mountCanvas } from "./canvas.js?v=20261123a";
+import { mountCanvas } from "./canvas.js?v=20261124a";
+import { initPadLink } from "./pad-link.js?v=20261124a";
 import { mathFromClipboard } from "../math-paste.js?v=20261122";
 import { kvGet, kvSet } from "./store.js";
 
@@ -1040,6 +1041,10 @@ function ensureCanvas() {
     getAiConfig: () => null,
     openAiSettings: () => toast("AI is not available in the online studio"),
   });
+
+  /* Turn the tablet into a writing pad for this canvas. The button is
+     injected at the leading edge of the drawing toolbar. */
+  initPadLink({ canvasApi, surface: drawSurface, notify: toast });
 
   return canvasApi;
 }
