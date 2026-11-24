@@ -958,6 +958,9 @@ export function mountCanvas(opts = {}) {
   let padLiveDrawn = 0;
   let padCursorDrawn = null;
   let padRenderRaf = 0;
+  let padInkRaf = 0;
+  let padCursorRaf = 0;
+  let padCursorTimer = 0;
 
   const state = {
     elements: [],
@@ -2240,10 +2243,10 @@ export function mountCanvas(opts = {}) {
     }
   }
 
-  function scheduleSave() {
+  function scheduleSave(delay = 400) {
     setStatus("saving…", "dirty");
     clearTimeout(state.saveTimer);
-    state.saveTimer = setTimeout(() => { writeScene(); }, 400);
+    state.saveTimer = setTimeout(() => { writeScene(); }, delay);
   }
 
   function flushScene() {
@@ -2408,6 +2411,25 @@ export function mountCanvas(opts = {}) {
     state.historyIndex = state.history.length - 1;
     updateUndoRedo();
     scheduleSave();
+  }
+
+  /* One undo step for a single element just added on top. Serialising the
+     whole scene includes every embedded PDF page and screenshot, which is
+     far too slow to repeat after each letter written on the tablet. */
+  function commitAppended(item) {
+    const last = state.history[state.historyIndex];
+    if (typeof last !== "string" || !last.endsWith("]")
+      || state.elements[state.elements.length - 1] !== item) {
+      commitHistory();
+      return;
+    }
+    const head = last.slice(0, -1);
+    const snap = `${head}${head === "[" ? "" : ","}${JSON.stringify(item)}]`;
+    state.history = state.history.slice(0, state.historyIndex + 1);
+    state.history.push(snap);
+    if (state.history.length > 100) state.history.shift();
+    state.historyIndex = state.history.length - 1;
+    updateUndoRedo();
   }
 
   function restoreSnapshot(index) {
@@ -2607,7 +2629,8 @@ export function mountCanvas(opts = {}) {
     }
     live.active = true;
     live.pointer = { px, py, t: now };
-    drawLaser(now);
+    /* The loop paints before the next frame; drawing here as well would
+       repaint the trail once per sample. */
     startLaserLoop();
   }
 
@@ -3302,6 +3325,23 @@ export function mountCanvas(opts = {}) {
       cancelAnimationFrame(padRenderRaf);
       padRenderRaf = 0;
     }
+  }
+
+  /* Same idea for the overlays: the live stroke and the tablet's mark. */
+  function requestPadInk() {
+    if (padInkRaf) return;
+    padInkRaf = requestAnimationFrame(() => {
+      padInkRaf = 0;
+      drawPadInk();
+    });
+  }
+
+  function requestPadCursor() {
+    if (padCursorRaf) return;
+    padCursorRaf = requestAnimationFrame(() => {
+      padCursorRaf = 0;
+      drawPadCursor();
+    });
   }
 
   /* --- chrome ---------------------------------------------- */
@@ -7042,7 +7082,9 @@ export function mountCanvas(opts = {}) {
 
   function setPadAspect(value) {
     const aspect = Number(value);
-    pad.aspect = Number.isFinite(aspect) && aspect > 0 ? aspect : null;
+    const next = Number.isFinite(aspect) && aspect > 0 ? aspect : null;
+    if (next === pad.aspect) return;
+    pad.aspect = next;
     if (state.isOpen) render();
     drawPadCursor();
   }
@@ -7086,6 +7128,11 @@ export function mountCanvas(opts = {}) {
     return luminance > 0.6 ? "rgba(16, 15, 13, 0.62)" : "rgba(255, 253, 247, 0.9)";
   }
 
+  /* Does this stroke grow by appending, or is it repainted whole? */
+  function padInkAppends(item) {
+    return item?.type === "pen" && Number(item.opacity) >= 0.999 && item.strokeStyle === "solid";
+  }
+
   function drawPadInk() {
     if (!padInkCtx || !padInkCanvas) return;
     const dpr = state.dpr || 1;
@@ -7095,6 +7142,10 @@ export function mountCanvas(opts = {}) {
     padInkCtx.clearRect(0, 0, w, h);
     padLiveDrawn = 0;
     if (!padLiveItem || !state.isOpen || state.exportMode) return;
+    if (padInkAppends(padLiveItem)) {
+      appendPadInk(padLiveItem);
+      return;
+    }
 
     const z = state.view.zoom;
     padInkCtx.save();
@@ -7102,149 +7153,235 @@ export function mountCanvas(opts = {}) {
     padInkCtx.scale(z, z);
     drawElement(padInkCtx, padLiveItem);
     padInkCtx.restore();
-    padLiveDrawn = padLiveItem.points.length;
   }
 
-  /* Add only the points that arrived since the last frame. Re-rendering the
-     whole growing stroke every frame is what made long strokes stutter. */
+  /* Paint only what arrived since the last call, using the same midpoint
+     curves as the finished stroke so nothing shifts when the pen lifts.
+     The curve stops at the last midpoint; drawPadTail() bridges from there
+     to the tip on the cursor layer, where it can be erased again. */
   function appendPadInk(item) {
     if (!padInkCtx || !padLiveItem || item !== padLiveItem) return;
     const points = item.points;
-    const from = padLiveDrawn;
-    if (!from || from >= points.length) {
-      if (from > points.length) drawPadInk();
-      return;
+    if (!padLiveDrawn) {
+      /* A touch-down shows at once, before the pen has moved. */
+      padInkCtx.save();
+      padInkCtx.fillStyle = item.stroke;
+      padInkCtx.beginPath();
+      padInkCtx.arc(
+        sx(item.x + points[0].x), sy(item.y + points[0].y),
+        Math.max(0.5, item.strokeWidth / 2) * state.view.zoom, 0, Math.PI * 2,
+      );
+      padInkCtx.fill();
+      padInkCtx.restore();
+      padLiveDrawn = 1;
     }
+    /* padLiveDrawn is the next control point; each needs a point after it. */
+    if (padLiveDrawn >= points.length - 1) return;
 
-    const z = state.view.zoom;
+    const X = (i) => sx(item.x + points[i].x);
+    const Y = (i) => sy(item.y + points[i].y);
     padInkCtx.save();
     padInkCtx.lineCap = "round";
     padInkCtx.lineJoin = "round";
     padInkCtx.strokeStyle = item.stroke;
-    padInkCtx.lineWidth = Math.max(0.5, item.strokeWidth) * z;
-    padInkCtx.globalAlpha = clamp(Number(item.opacity) || 1, 0.05, 1);
+    padInkCtx.lineWidth = Math.max(0.5, item.strokeWidth) * state.view.zoom;
     padInkCtx.beginPath();
-    const previous = points[Math.max(0, from - 1)];
-    padInkCtx.moveTo(sx(item.x + previous.x), sy(item.y + previous.y));
-    for (let i = from; i < points.length; i += 1) {
-      padInkCtx.lineTo(sx(item.x + points[i].x), sy(item.y + points[i].y));
+    const from = padLiveDrawn;
+    if (from === 1) padInkCtx.moveTo(X(0), Y(0));
+    else padInkCtx.moveTo((X(from - 1) + X(from)) / 2, (Y(from - 1) + Y(from)) / 2);
+    for (let i = from; i < points.length - 1; i += 1) {
+      padInkCtx.quadraticCurveTo(X(i), Y(i), (X(i) + X(i + 1)) / 2, (Y(i) + Y(i + 1)) / 2);
     }
     padInkCtx.stroke();
     padInkCtx.restore();
-    padLiveDrawn = points.length;
+    padLiveDrawn = points.length - 1;
   }
 
+  /* Returns the painted box so the next frame knows what to clear. */
+  function drawPadTail(tip) {
+    const item = padLiveItem;
+    if (!padInkAppends(item) || !tip) return null;
+    const points = item.points;
+    const last = points.length - 1;
+    const lx = sx(item.x + points[last].x);
+    const ly = sy(item.y + points[last].y);
+    const mx = last > 0 ? (lx + sx(item.x + points[last - 1].x)) / 2 : lx;
+    const my = last > 0 ? (ly + sy(item.y + points[last - 1].y)) / 2 : ly;
+    const width = Math.max(0.5, item.strokeWidth) * state.view.zoom;
+    padCursorCtx.save();
+    padCursorCtx.lineCap = "round";
+    padCursorCtx.lineJoin = "round";
+    padCursorCtx.strokeStyle = item.stroke;
+    padCursorCtx.lineWidth = width;
+    padCursorCtx.beginPath();
+    padCursorCtx.moveTo(mx, my);
+    padCursorCtx.lineTo(lx, ly);
+    padCursorCtx.lineTo(tip.px, tip.py);
+    padCursorCtx.stroke();
+    padCursorCtx.restore();
+    const reach = width / 2 + 2;
+    const x = Math.min(mx, lx, tip.px) - reach;
+    const y = Math.min(my, ly, tip.py) - reach;
+    return {
+      x, y,
+      w: Math.max(mx, lx, tip.px) + reach - x,
+      h: Math.max(my, ly, tip.py) + reach - y,
+    };
+  }
+
+  /* The tablet's mark on the big screen. Three looks:
+     - hover: a ring with cross ticks and the tool's name, at the spot the
+       next mark will land. The dot inside is the real ink, at real size.
+     - down: a small ring riding the tip of the growing stroke.
+     - rest: a faint ring where the pen was last lifted, for tablets that
+       cannot sense a hovering pen. */
   function drawPadCursor() {
     if (!padCursorCtx || !padCursorCanvas) return;
+    if (padCursorRaf) {
+      cancelAnimationFrame(padCursorRaf);
+      padCursorRaf = 0;
+    }
     const dpr = state.dpr || 1;
     const w = padCursorCanvas.width / dpr;
     const h = padCursorCanvas.height / dpr;
     padCursorCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    /* Only the cursor's old footprint needs clearing. Clearing the whole
-       overlay sixty times a second competes with the ink for frame time. */
+    /* Only the old footprint needs clearing. Clearing the whole overlay
+       sixty times a second competes with the ink for frame time. */
     const previous = padCursorDrawn;
     padCursorDrawn = null;
-    if (previous) {
-      padCursorCtx.clearRect(previous.x, previous.y, previous.w, previous.h);
-    } else {
-      padCursorCtx.clearRect(0, 0, w, h);
-    }
+    if (previous) padCursorCtx.clearRect(previous.x, previous.y, previous.w, previous.h);
+    else padCursorCtx.clearRect(0, 0, w, h);
 
     const cursor = pad.cursor;
     if (!cursor || !state.isOpen || state.exportMode) return;
 
-    const at = padPoint(cursor.x, cursor.y);
+    const { px, py } = padPoint(cursor.x, cursor.y);
+    const tail = cursor.mode === "down" ? drawPadTail({ px, py }) : null;
     const zoom = state.view.zoom || 1;
     const color = padCursorColor(cursor);
     const halo = padCursorHalo(color);
-    const radius = cursor.tool === "eraser"
-      ? 14
-      : cursor.tool === "select" || cursor.tool === "hand"
-        ? 6
-        : clamp(cursor.width * zoom / 2, 5, 22);
-    const px = at.px;
-    const py = at.py;
+    const hover = cursor.mode === "hover";
+    const inkTool = PAD_DRAW_TOOLS.has(cursor.tool);
+    const inkWidth = cursor.tool === "highlight"
+      ? Math.max(8, cursor.width * 5) * zoom
+      : cursor.width * zoom;
+    let radius;
+    if (cursor.tool === "eraser") radius = ERASE_RADIUS;
+    else if (!inkTool) radius = 7;
+    else radius = clamp(inkWidth / 2 + 5, hover ? 9 : 6, 40);
 
-    padCursorCtx.save();
-    padCursorCtx.lineCap = "round";
-    padCursorCtx.lineJoin = "round";
+    const g = padCursorCtx;
+    g.save();
+    g.lineCap = "round";
+    g.lineJoin = "round";
+    g.globalAlpha = cursor.mode === "rest" ? 0.45 : 1;
 
-    /* Four ticks make the exact point readable without a heavy crosshair. */
-    const strokeTicks = (style, width) => {
-      padCursorCtx.strokeStyle = style;
-      padCursorCtx.lineWidth = width;
+    const path = new Path2D();
+    path.arc(px, py, radius, 0, Math.PI * 2);
+    if (hover) {
       for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
-        padCursorCtx.beginPath();
-        padCursorCtx.moveTo(px + dx * (radius + 4), py + dy * (radius + 4));
-        padCursorCtx.lineTo(px + dx * (radius + 9), py + dy * (radius + 9));
-        padCursorCtx.stroke();
+        path.moveTo(px + dx * (radius + 4), py + dy * (radius + 4));
+        path.lineTo(px + dx * (radius + 10), py + dy * (radius + 10));
       }
-    };
-    strokeTicks(halo, 3.6);
-    strokeTicks(color, 1.4);
+    }
+    g.setLineDash(cursor.tool === "eraser" ? [4, 4] : []);
+    g.strokeStyle = halo;
+    g.lineWidth = 4.6;
+    g.stroke(path);
+    g.strokeStyle = color;
+    g.lineWidth = hover ? 1.8 : 1.4;
+    g.stroke(path);
+    g.setLineDash([]);
 
-    padCursorCtx.setLineDash(cursor.tool === "eraser" ? [3, 3] : []);
-    padCursorCtx.beginPath();
-    padCursorCtx.arc(px, py, radius, 0, Math.PI * 2);
-    padCursorCtx.strokeStyle = halo;
-    padCursorCtx.lineWidth = 4.6;
-    padCursorCtx.stroke();
-    padCursorCtx.strokeStyle = color;
-    padCursorCtx.lineWidth = 1.5;
-    padCursorCtx.stroke();
+    /* While writing, the ink itself marks the exact point. */
+    if (cursor.mode !== "down" || !inkTool) {
+      const dot = inkTool ? clamp(inkWidth / 2, 1.6, 34) : 2;
+      g.beginPath();
+      g.arc(px, py, dot + 1.3, 0, Math.PI * 2);
+      g.fillStyle = halo;
+      g.fill();
+      g.beginPath();
+      g.arc(px, py, dot, 0, Math.PI * 2);
+      g.fillStyle = color;
+      if (cursor.tool === "highlight") g.globalAlpha *= 0.42;
+      g.fill();
+      if (cursor.tool === "highlight") g.globalAlpha /= 0.42;
+    }
 
-    padCursorCtx.setLineDash([]);
-    padCursorCtx.beginPath();
-    padCursorCtx.arc(px, py, Math.min(2.4, Math.max(1.4, radius / 4)), 0, Math.PI * 2);
-    padCursorCtx.fillStyle = halo;
-    padCursorCtx.fill();
-    padCursorCtx.beginPath();
-    padCursorCtx.arc(px, py, 1.4, 0, Math.PI * 2);
-    padCursorCtx.fillStyle = color;
-    padCursorCtx.fill();
+    const reach = radius + 14;
+    let left = px - reach;
+    let top = py - reach;
+    let right = px + reach;
+    let bottom = py + reach;
 
-    const label = PAD_CURSOR_LABELS[cursor.tool] || "";
+    const label = hover ? PAD_CURSOR_LABELS[cursor.tool] || "" : "";
     if (label) {
-      padCursorCtx.font = '600 9px ui-monospace, SFMono-Regular, Menlo, monospace';
-      const textWidth = padCursorCtx.measureText(label).width;
-      const boxWidth = textWidth + 10;
-      const boxHeight = 16;
+      g.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const boxWidth = g.measureText(label).width + 12;
+      const boxHeight = 18;
       let bx = px + radius + 10;
       let by = py + radius + 8;
       if (bx + boxWidth > w - 4) bx = px - radius - 10 - boxWidth;
       if (by + boxHeight > h - 4) by = py - radius - 8 - boxHeight;
       bx = clamp(bx, 4, Math.max(4, w - boxWidth - 4));
       by = clamp(by, 4, Math.max(4, h - boxHeight - 4));
-      padCursorCtx.beginPath();
-      if (typeof padCursorCtx.roundRect === "function") {
-        padCursorCtx.roundRect(bx, by, boxWidth, boxHeight, 5);
-      } else {
-        padCursorCtx.rect(bx, by, boxWidth, boxHeight);
-      }
-      padCursorCtx.fillStyle = isDarkTheme() ? "rgba(22, 21, 18, 0.84)" : "rgba(255, 253, 247, 0.92)";
-      padCursorCtx.fill();
-      padCursorCtx.lineWidth = 1;
-      padCursorCtx.strokeStyle = isDarkTheme() ? "rgba(255, 255, 255, 0.16)" : "rgba(30, 24, 16, 0.13)";
-      padCursorCtx.stroke();
-      padCursorCtx.fillStyle = isDarkTheme() ? "#f6f0e4" : "#1e1e1e";
-      padCursorCtx.textAlign = "left";
-      padCursorCtx.textBaseline = "middle";
-      padCursorCtx.fillText(label, bx + 5, by + boxHeight / 2 + 0.5);
+      g.beginPath();
+      if (typeof g.roundRect === "function") g.roundRect(bx, by, boxWidth, boxHeight, 5);
+      else g.rect(bx, by, boxWidth, boxHeight);
+      g.fillStyle = isDarkTheme() ? "rgba(22, 21, 18, 0.84)" : "rgba(255, 253, 247, 0.92)";
+      g.fill();
+      g.lineWidth = 1;
+      g.strokeStyle = isDarkTheme() ? "rgba(255, 255, 255, 0.16)" : "rgba(30, 24, 16, 0.13)";
+      g.stroke();
+      g.fillStyle = isDarkTheme() ? "#f6f0e4" : "#1e1e1e";
+      g.textAlign = "left";
+      g.textBaseline = "middle";
+      g.fillText(label, bx + 6, by + boxHeight / 2 + 0.5);
+      left = Math.min(left, bx - 2);
+      top = Math.min(top, by - 2);
+      right = Math.max(right, bx + boxWidth + 2);
+      bottom = Math.max(bottom, by + boxHeight + 2);
     }
+    g.restore();
 
-    padCursorCtx.restore();
-    const reach = radius + 9;
-    padCursorDrawn = {
-      x: px - reach - 102,
-      y: py - reach - 54,
-      w: (reach + 102) * 2,
-      h: (reach + 54) * 2,
-    };
+    if (tail) {
+      left = Math.min(left, tail.x);
+      top = Math.min(top, tail.y);
+      right = Math.max(right, tail.x + tail.w);
+      bottom = Math.max(bottom, tail.y + tail.h);
+    }
+    /* Whole pixels, so clearing never leaves an antialiased fringe. */
+    left = Math.floor(left);
+    top = Math.floor(top);
+    padCursorDrawn = { x: left, y: top, w: Math.ceil(right) - left, h: Math.ceil(bottom) - top };
+  }
+
+  /* The tip of a running gesture doubles as the mark's position, so the
+     tablet does not have to send it twice. */
+  function movePadMark(x, y) {
+    const cursor = pad.cursor;
+    if (!cursor) return;
+    cursor.x = clamp(Number(x) || 0, 0, 1);
+    cursor.y = clamp(Number(y) || 0, 0, 1);
+    requestPadCursor();
+  }
+
+  function restPadMark() {
+    if (pad.cursor?.mode !== "down") return;
+    pad.cursor.mode = "rest";
+    requestPadCursor();
+    expirePadCursor(6000);
+  }
+
+  function expirePadCursor(delay) {
+    clearTimeout(padCursorTimer);
+    padCursorTimer = setTimeout(clearPadCursor, delay);
   }
 
   function clearPadCursor({ redraw = true } = {}) {
     /* Always repaint the overlay, even when the cursor is already null: a
        mode switch may have dropped the cursor before the layer was cleared. */
+    clearTimeout(padCursorTimer);
     pad.cursor = null;
     if (redraw) drawPadCursor();
   }
@@ -7255,7 +7392,7 @@ export function mountCanvas(opts = {}) {
       return false;
     }
     if (!msg || msg.visible === false) {
-      clearPadCursor();
+      if (!pad.gesture) clearPadCursor();
       return true;
     }
     const x = Number(msg.x);
@@ -7268,14 +7405,19 @@ export function mountCanvas(opts = {}) {
     const stroke = typeof msg.stroke === "string" && /^#[0-9a-f]{3,8}$/i.test(msg.stroke)
       ? msg.stroke
       : state.style.stroke;
+    /* A hover sample that was overtaken by the pen touching down. */
+    if (pad.gesture) return true;
     pad.cursor = {
       x: clamp(x, 0, 1),
       y: clamp(y, 0, 1),
       tool,
       stroke,
       width: clamp(Number(msg.width) || 2, 1, 48),
+      mode: msg.mode === "rest" ? "rest" : "hover",
     };
-    drawPadCursor();
+    requestPadCursor();
+    /* In case the tablet went to sleep without saying the pen left. */
+    expirePadCursor(8000);
     return true;
   }
 
@@ -7328,6 +7470,18 @@ export function mountCanvas(opts = {}) {
     const p = padPoint(msg.x, msg.y);
 
     if (tool === "text") return padText(msg, p);
+
+    clearTimeout(padCursorTimer);
+    const markStyle = padStyle(msg.style);
+    pad.cursor = tool === "laser" ? null : {
+      x: clamp(Number(msg.x) || 0, 0, 1),
+      y: clamp(Number(msg.y) || 0, 0, 1),
+      tool,
+      stroke: markStyle.stroke,
+      width: markStyle.strokeWidth,
+      mode: "down",
+    };
+    requestPadCursor();
 
     if (tool === "laser") {
       state.laser.pressed = true;
@@ -7384,18 +7538,16 @@ export function mountCanvas(opts = {}) {
 
     if (!PAD_DRAW_TOOLS.has(tool)) return false;
 
-    const style = padStyle(msg.style);
+    const style = markStyle;
     const hadSelection = state.selected.size > 0;
     const item = blankElement(tool, p.x, p.y, 0, 0, style);
     state.elements.push(item);
     state.selected.clear();
     pad.gesture = { kind: "draw", id: String(msg.id ?? ""), tool, item, start: p };
-    padLiveItem = tool === "pen"
-      && Number(style.opacity) >= 0.999
-      && style.strokeStyle === "solid"
-      && padInkCtx
-      ? item
-      : null;
+    /* Every tool previews on the overlay, so the diagram underneath is not
+       repainted for each sample. */
+    padLiveItem = padInkCtx ? item : null;
+    padLiveDrawn = 0;
     updateCount();
     if (padLiveItem) {
       /* Only a previous selection needs the base repainted once; otherwise
@@ -7411,6 +7563,8 @@ export function mountCanvas(opts = {}) {
   function padMove(msg) {
     const g = pad.gesture;
     if (!g || g.id !== String(msg?.id ?? "")) return false;
+    const raw = Array.isArray(msg.pts) ? msg.pts : [];
+    if (raw.length >= 2) movePadMark(raw[raw.length - 2], raw[raw.length - 1]);
 
     if (g.kind === "laser") {
       for (const p of padPoints(msg.pts)) addLaserPoint(p.x, p.y, p.px, p.py);
@@ -7489,8 +7643,9 @@ export function mountCanvas(opts = {}) {
         item.w = Math.abs(p.x - g.start.x);
         item.h = Math.abs(p.y - g.start.y);
       }
-      if (item === padLiveItem) appendPadInk(item);
-      else requestPadRender();
+      if (item !== padLiveItem) requestPadRender();
+      else if (padInkAppends(item)) appendPadInk(item);
+      else requestPadInk();
       return true;
     }
 
@@ -7502,13 +7657,17 @@ export function mountCanvas(opts = {}) {
   function finishPadGesture({ commit = true } = {}) {
     cancelPadRender();
     const g = pad.gesture;
+    const live = padLiveItem;
     pad.gesture = null;
-    if (padLiveItem) {
-      padLiveItem = null;
-      padLiveDrawn = 0;
-      drawPadInk();
+    padLiveItem = null;
+    padLiveDrawn = 0;
+    if (padInkRaf) {
+      cancelAnimationFrame(padInkRaf);
+      padInkRaf = 0;
     }
+    if (live) drawPadInk();
     if (!g) return;
+    restPadMark();
 
     if (g.kind === "draw") {
       const item = g.item;
@@ -7528,14 +7687,33 @@ export function mountCanvas(opts = {}) {
         if (item.w < 4) item.w = 160;
         if (item.h < 4) item.h = 100;
       }
+      const onTop = state.elements[state.elements.length - 1] === item;
+      const hadSelection = state.selected.size > 0;
       state.selected.clear();
-      if (commit) commitHistory();
-      scheduleSave();
+      if (commit) commitAppended(item);
+      /* Wait for a real pause: saving serialises the whole scene. */
+      scheduleSave(1200);
+      updateUI();
+      /* Everything below the new element is already on screen, so add it
+         instead of repainting the diagram after every letter. */
+      if (live && onTop && !hadSelection && !state.draft && !state.action
+        && !state.exportMode && !isFlowAnimated(item)) {
+        const z = state.view.zoom;
+        const dpr = state.dpr || 1;
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        ctx.save();
+        ctx.translate(-state.view.x * z, -state.view.y * z);
+        ctx.scale(z, z);
+        drawElement(ctx, item);
+        ctx.restore();
+        return;
+      }
     } else if (g.kind === "erase") {
       if (g.erased && commit) commitHistory();
       if (g.erased) scheduleSave();
     } else if (g.kind === "laser") {
       releaseLaser();
+      return;
     } else if (g.kind === "move") {
       if (g.moved && commit) commitHistory();
       if (g.moved) scheduleSave();
@@ -7546,6 +7724,22 @@ export function mountCanvas(opts = {}) {
     updateCount();
     updateUI();
     render();
+  }
+
+  /* The tablet decided the touch was a palm: the mark never happened. */
+  function padCancel(msg) {
+    const g = pad.gesture;
+    if (!g || g.id !== String(msg?.id ?? "")) return false;
+    if (g.kind !== "draw") {
+      finishPadGesture();
+    } else {
+      state.elements = state.elements.filter((item) => item !== g.item);
+      finishPadGesture({ commit: false });
+      updateUI();
+      render();
+    }
+    clearPadCursor();
+    return true;
   }
 
   function padEnd(msg) {
@@ -7613,6 +7807,7 @@ export function mountCanvas(opts = {}) {
     begin: padBegin,
     move: padMove,
     end: padEnd,
+    cancel: padCancel,
     finish: finishPadGesture,
     text: padText,
     clear: padClear,

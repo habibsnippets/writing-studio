@@ -14,6 +14,7 @@
    ============================================================ */
 
 import { currentTheme } from "../theme-colors.js";
+import { createGestureReceiver, openFastChannel } from "./pad-wire.js?v=20261124g";
 
 const PEER_PREFIX = "wstudio-pad-";
 const PEER_OPTIONS = {
@@ -119,7 +120,7 @@ export function initPadLink({ canvasApi, surface, notify }) {
       <button class="pad-link-close" type="button" data-pad-close aria-label="Close">${SVG_CLOSE}</button>
       <div class="pad-link-eyebrow"><span class="pad-link-badge">${SVG_TABLET} Pad Link</span></div>
       <h2 id="padLinkTitle">Turn your tablet into a writing pad</h2>
-      <p class="pad-link-lede">Scan the code with your tablet's camera, then draw with any tool — strokes appear here with the same colour and width. Use a stylus: finger and palm touches are ignored, and a cursor shows where the pen will land.</p>
+      <p class="pad-link-lede">Scan the code with your tablet's camera, then draw with any tool — strokes appear here with the same colour and width. Use a stylus: finger and palm touches are ignored. Hover the tip above the glass and a mark here shows where it will land.</p>
 
       <div class="pad-link-grid">
         <div class="pad-link-qr-side">
@@ -179,6 +180,7 @@ export function initPadLink({ canvasApi, surface, notify }) {
   const session = {
     peer: null,
     conn: null,
+    fast: null,
     code: "",
     status: "prep",
     ready: false,
@@ -246,75 +248,93 @@ export function initPadLink({ canvasApi, surface, notify }) {
     drawQr(url);
   }
 
-  function onMessage(message) {
+  const gestures = createGestureReceiver({
+    begin: (message) => canvasApi.pad.begin(message),
+    move: (message) => canvasApi.pad.move(message),
+    end: (message) => canvasApi.pad.end(message),
+    command(message) {
+      switch (message?.t) {
+        case "text": canvasApi.pad.text(message); break;
+        case "undo": canvasApi.pad.undo(); break;
+        case "redo": canvasApi.pad.redo(); break;
+        case "clear": canvasApi.pad.clear(); break;
+        case "cancel": canvasApi.pad.cancel(message); break;
+        default: break;
+      }
+    },
+  });
+
+  /* Cursor positions are numbered: on the fast channel an old one can
+     arrive after a newer one, which would make the mark jump backwards. */
+  let cursorSeq = -1;
+
+  function onMessage(message, { fast = false } = {}) {
     if (!message || typeof message !== "object") return;
     switch (message.t) {
       case "hello":
+        if (fast) return;
         canvasApi.pad.setAspect(message.aspect);
         sendWelcome();
         setStatus("connected");
         break;
-      case "begin":
-        canvasApi.pad.begin(message);
-        break;
-      case "move":
-        canvasApi.pad.move(message);
-        break;
-      case "end":
-        canvasApi.pad.end(message);
-        break;
-      case "text":
-        canvasApi.pad.text(message);
-        break;
-      case "undo":
-        canvasApi.pad.undo();
-        break;
-      case "redo":
-        canvasApi.pad.redo();
-        break;
-      case "clear":
-        canvasApi.pad.clear();
-        break;
       case "cursor":
+        if (Number.isFinite(message.q)) {
+          if (message.q <= cursorSeq) return;
+          cursorSeq = message.q;
+        }
         canvasApi.pad.cursor(message);
         break;
       case "ping":
-        send({ t: "pong" });
+        if (!(fast && session.fast?.send({ t: "pong", at: message.at }))) {
+          send({ t: "pong", at: message.at });
+        }
         break;
       default:
+        gestures.receive(message, { fast });
         break;
     }
   }
 
+  function dropLink() {
+    session.fast?.close();
+    session.fast = null;
+    session.conn = null;
+    gestures.reset();
+    cursorSeq = -1;
+    canvasApi.pad.finish({ commit: true });
+    canvasApi.pad.setAspect(null);
+    canvasApi.pad.clearCursor();
+  }
+
   function acceptConnection(conn) {
     if (session.conn && session.conn !== conn) {
-      try { session.conn.close(); } catch {}
+      const previous = session.conn;
+      dropLink();
+      try { previous.close(); } catch {}
     }
     session.conn = conn;
     session.attempts = 0;
 
     conn.on("open", () => {
+      if (session.conn !== conn) return;
+      session.fast?.close();
+      session.fast = openFastChannel(conn, (message) => {
+        if (session.conn === conn) onMessage(message, { fast: true });
+      });
       setStatus("connected");
       sendWelcome();
       send({ t: "pause", paused: !canvasApi.pad.isOpen() });
     });
-    conn.on("data", onMessage);
-    conn.on("close", () => {
-      if (session.conn !== conn) return;
-      session.conn = null;
-      canvasApi.pad.finish({ commit: true });
-      canvasApi.pad.setAspect(null);
-      canvasApi.pad.clearCursor();
-      setStatus("reconnecting");
+    conn.on("data", (message) => {
+      if (session.conn === conn) onMessage(message);
     });
-    conn.on("error", () => {
+    const lost = () => {
       if (session.conn !== conn) return;
-      session.conn = null;
-      canvasApi.pad.finish({ commit: true });
-      canvasApi.pad.setAspect(null);
-      canvasApi.pad.clearCursor();
+      dropLink();
       setStatus("reconnecting");
-    });
+    };
+    conn.on("close", lost);
+    conn.on("error", lost);
   }
 
   function startPeer() {
@@ -363,15 +383,13 @@ export function initPadLink({ canvasApi, surface, notify }) {
   }
 
   function stopSession(message = STATUS.closed) {
-    try { session.conn?.close(); } catch {}
+    const conn = session.conn;
+    dropLink();
+    try { conn?.close(); } catch {}
     try { session.peer?.destroy(); } catch {}
-    session.conn = null;
     session.peer = null;
     session.ready = false;
     session.attempts = 0;
-    canvasApi.pad.finish({ commit: true });
-    canvasApi.pad.setAspect(null);
-    canvasApi.pad.clearCursor();
     setStatus("closed", message);
   }
 

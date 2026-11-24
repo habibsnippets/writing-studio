@@ -71,8 +71,12 @@ body {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
+  -webkit-tap-highlight-color: transparent;
   overscroll-behavior: none;
 }
+
+/* No double-tap zoom on the controls. */
+.pad-top, .pad-dock, .pad-palette { touch-action: manipulation; }
 
 button,
 input,
@@ -105,9 +109,17 @@ svg {
     radial-gradient(var(--dot) 1.05px, transparent 1.15px);
   background-size: 100% 100%, 22px 22px;
   background-position: 0 0, 0 0;
-  /* Fingers pan and pinch-zoom the pad; only the stylus writes. */
-  touch-action: manipulation;
+  touch-action: pinch-zoom;
 }
+
+/* Pen only: the browser gets no gesture to start, so a palm can never
+   scroll, zoom or cancel the stroke being written. */
+.pad-surface.is-pen-only,
+.pad-surface.is-pen-only #padCanvas { touch-action: none; }
+
+/* The way back for a page that was pinched larger beforehand. */
+.pad-surface.is-pen-only.is-zoomed,
+.pad-surface.is-pen-only.is-zoomed #padCanvas { touch-action: pinch-zoom; }
 
 .pad-surface::after {
   content: "";
@@ -118,17 +130,19 @@ svg {
 }
 
 #padCanvas,
+#padLive,
 #padLaser {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
   display: block;
-  touch-action: manipulation;
+  touch-action: pinch-zoom;
 }
 
 #padCanvas { z-index: 1; }
 
+#padLive,
 #padLaser {
   z-index: 2;
   pointer-events: none;
@@ -187,10 +201,8 @@ svg {
   padding: 6px 11px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--panel);
+  background: var(--panel-solid);
   box-shadow: var(--shadow-soft);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   color: var(--fg-dim);
   font-size: 11.5px;
   white-space: nowrap;
@@ -249,15 +261,13 @@ svg {
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: var(--panel);
+  background: var(--panel-solid);
   color: var(--fg-dim);
   font-family: var(--mono);
   font-size: 9px;
   letter-spacing: 0.04em;
   white-space: nowrap;
   box-shadow: var(--shadow-soft);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
 }
 
 .pad-top-btn:hover { background: var(--panel-hi); border-color: var(--line-hi); color: var(--fg); }
@@ -304,7 +314,7 @@ svg {
   padding: 5px 11px;
   border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--panel);
+  background: var(--panel-solid);
   color: var(--fg-faint);
   font-family: var(--mono);
   font-size: 9px;
@@ -312,8 +322,6 @@ svg {
   white-space: nowrap;
   pointer-events: none;
   transition: opacity 0.25s var(--ease), transform 0.25s var(--ease);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
 }
 
 .pad-tool-hint.is-hidden {
@@ -352,10 +360,8 @@ svg {
   padding: 7px;
   border: 1px solid var(--line-hi);
   border-radius: 16px;
-  background: var(--panel);
+  background: var(--panel-solid);
   box-shadow: var(--shadow);
-  backdrop-filter: blur(18px) saturate(1.1);
-  -webkit-backdrop-filter: blur(18px) saturate(1.1);
   transform: translateX(-50%);
 }
 
@@ -787,6 +793,23 @@ svg {
 }
 
 .pad-ghost:hover { background: var(--wash); color: var(--fg); }
+
+/* --- tablets: targets large enough for a fingertip ----------- */
+
+@media (pointer: coarse) and (min-width: 721px) {
+  .pad-dock { width: min(880px, calc(100vw - 24px)); padding: 8px; }
+  .pad-colour-btn { width: 44px; height: 44px; }
+  .pad-tool { width: 43px; height: 42px; }
+  .pad-tool svg { width: 20px; height: 20px; }
+  .pad-history .pad-icon-btn { width: 42px; height: 42px; }
+  .pad-history .pad-icon-btn svg { width: 19px; height: 19px; }
+  .pad-top-btn { height: 40px; padding: 0 13px; font-size: 11px; }
+  .pad-top-btn.pad-icon-btn { width: 40px; height: 40px; }
+  .pad-tool-hint, .pad-remote-hint { font-size: 11px; }
+  .pad-swatch { width: 34px; height: 34px; }
+  .pad-seg button { min-width: 56px; height: 36px; font-size: 11px; }
+  .pad-palette { bottom: calc(80px + env(safe-area-inset-bottom)); }
+}
 
 /* --- small screens ------------------------------------------ */
 

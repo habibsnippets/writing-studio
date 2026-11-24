@@ -9,6 +9,8 @@
    shapes, connectors and text.
    ============================================================ */
 
+import { createGestureSender, openFastChannel } from "./pad-wire.js?v=20261124g";
+
 const PEER_PREFIX = "wstudio-pad-";
 const PEER_OPTIONS = {
   debug: 1,
@@ -49,11 +51,6 @@ const TOOL_HINTS = {
 const SHAPE_TOOLS = new Set(["rect", "diamond", "ellipse"]);
 const FREEHAND_TOOLS = new Set(["pen", "highlight"]);
 const LINEAR_TOOLS = new Set(["line", "arrow"]);
-/* These gestures have no ink trail of their own, so the cursor stays up
-   while they are active. Drawing tools hide it: the growing stroke already
-   marks the pen position, and repainting a cursor at the same rate competes
-   with that stroke for frame time. */
-const CURSOR_TOOLS = new Set(["eraser", "select", "hand", "text"]);
 const CODE_RE = /^[A-Z0-9]{6}$/;
 
 const $ = (id) => document.getElementById(id);
@@ -62,12 +59,12 @@ const surface = $("padSurface");
 const dock = $("padDock");
 const canvas = $("padCanvas");
 const ctx = canvas.getContext("2d");
-/* Finished ink is kept on an offscreen layer. During a stroke only the
-   in-progress stroke is repainted, so writing stays cheap even after many
-   marks have accumulated. */
-const inkCanvas = document.createElement("canvas");
-const inkCtx = inkCanvas.getContext("2d");
-let baseValid = false;
+/* Ink is added to #padCanvas once and stays there. Only the part that can
+   still change (the tip of a stroke, a shape being dragged) is repainted,
+   on this transparent layer above it. Nothing copies the whole page. */
+const liveCanvas = $("padLive");
+const liveCtx = liveCanvas.getContext("2d");
+let liveBox = null;
 const laserCanvas = $("padLaser");
 const laserCtx = laserCanvas.getContext("2d");
 const gate = $("padGate");
@@ -119,45 +116,50 @@ const strokes = [];
 const undone = [];
 let current = null;
 let pointerId = null;
+let pointerKind = null;
 let activeGesture = null;
 let seq = 0;
 let renderRaf = 0;
+let liveRaf = 0;
 let hintTimer = 0;
 let fingerHintAt = 0;
 
-/* Pen samples are collected and sent at most once per animation frame.
-   Sending every raw pointer event flooded the data channel and made the
-   remote stroke trail behind the pen. */
-let pendingMove = null;
-let moveRaf = 0;
-
 const touchIds = new Set();
 const laser = { points: [], pressed: false, active: false };
+let laserRaf = 0;
 
-/* The studio draws a cursor at this position, so the writer can aim at the
-   big screen instead of guessing from the pen tip on the glass. */
-let cursorTimer = 0;
-let cursorLastSent = 0;
-let cursorPending = null;
-let cursorHideTimer = 0;
+/* --- hover mark state: see "the mark on the studio" below. */
 let lastCursorPoint = null;
+let cursorSeq = 0;
+let cursorHideTimer = 0;
+let penLiftedAt = -Infinity;
+/* Set once this tablet has reported a pen above the glass. */
+let hoverSeen = false;
+
+/* When the stylus last touched, and last was anywhere near, the glass. */
+let penContactAt = -Infinity;
+let penNearAt = -Infinity;
 
 /* --- local preview canvas ----------------------------------- */
 
 /* The dock floats over the paper, so the surface a finger can actually reach
    ends just above it. Mapping that reachable area to the studio canvas means
    the last row of the diagram is not hidden beneath the pad toolbar. */
+let areaCache = null;
+
 function drawArea() {
-  /* offsetTop is layout geometry and stays stable under pinch zoom, unlike
-     getBoundingClientRect. This is called for every pen sample, so it also
-     avoids forcing a layout on the drawing hot path. */
+  /* Read for every pen sample, so it must not touch layout. resize() and
+     the dock observer drop the cache whenever the geometry changes.
+     offsetTop stays stable under pinch zoom, unlike getBoundingClientRect. */
+  if (areaCache) return areaCache;
   const dockTop = dock ? dock.offsetTop : surface.clientHeight;
-  return {
+  areaCache = {
     width: Math.max(1, surface.clientWidth),
     height: Math.max(120, dockTop - 8),
     left: canvas.offsetLeft,
     top: canvas.offsetTop,
   };
+  return areaCache;
 }
 
 function sizeCanvas(target, targetCtx) {
@@ -172,19 +174,20 @@ function sizeCanvas(target, targetCtx) {
 
 function resize() {
   if (lastCursorPoint) hideCursor();
+  areaCache = null;
   state.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   sizeCanvas(canvas, ctx);
+  sizeCanvas(liveCanvas, liveCtx);
   sizeCanvas(laserCanvas, laserCtx);
-  if (inkCanvas.width !== canvas.width || inkCanvas.height !== canvas.height) {
-    inkCanvas.width = canvas.width;
-    inkCanvas.height = canvas.height;
-  }
-  inkCtx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
-  baseValid = false;
+  liveBox = null;
   render();
   renderLaser();
+  sayHello();
+}
+
+function sayHello() {
   const area = drawArea();
-  send({ t: "hello", v: 1, aspect: area.width / area.height, theme: state.theme });
+  send({ t: "hello", v: 2, aspect: area.width / area.height, theme: state.theme }, { immediate: true });
 }
 
 function scheduleRender() {
@@ -351,38 +354,149 @@ function clearLayer(c, layer) {
   c.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
 }
 
+/* Rebuild everything: after an undo, an erase, a resize. Never while
+   writing. */
 function render() {
-  if (!ctx) return;
-  if (inkCanvas.width !== canvas.width || inkCanvas.height !== canvas.height) {
-    inkCanvas.width = canvas.width;
-    inkCanvas.height = canvas.height;
-    inkCtx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
-    baseValid = false;
-  }
   const area = drawArea();
   clearLayer(ctx, canvas);
+  for (const stroke of strokes) {
+    if (stroke !== current) drawStroke(ctx, stroke, area);
+  }
+  if (current?.tool === "pen") {
+    current.drawn = 0;
+    appendPen(current, area);
+  }
+  renderLive();
+}
 
-  if (!baseValid) {
-    clearLayer(inkCtx, inkCanvas);
-    for (const stroke of strokes) {
-      if (stroke !== current) drawStroke(inkCtx, stroke, area);
+function scheduleLive() {
+  if (liveRaf) return;
+  liveRaf = requestAnimationFrame(() => {
+    liveRaf = 0;
+    renderLive();
+  });
+}
+
+/* Same midpoint curves as drawStroke(), added as the samples arrive. The
+   curve ends at the last midpoint; renderLive() bridges to the tip. */
+function appendPen(s, area) {
+  const pts = s.points;
+  const X = (i) => pts[i][0] * area.width;
+  const Y = (i) => pts[i][1] * area.height;
+  ctx.save();
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = s.color;
+  ctx.fillStyle = s.color;
+  ctx.lineWidth = s.width;
+  if (!s.drawn) {
+    ctx.beginPath();
+    ctx.arc(X(0), Y(0), Math.max(0.6, s.width / 2), 0, Math.PI * 2);
+    ctx.fill();
+    s.drawn = 1;
+  }
+  const from = s.drawn;
+  if (from < pts.length - 1) {
+    ctx.beginPath();
+    if (from === 1) ctx.moveTo(X(0), Y(0));
+    else ctx.moveTo((X(from - 1) + X(from)) / 2, (Y(from - 1) + Y(from)) / 2);
+    for (let i = from; i < pts.length - 1; i += 1) {
+      ctx.quadraticCurveTo(X(i), Y(i), (X(i) + X(i + 1)) / 2, (Y(i) + Y(i + 1)) / 2);
     }
-    baseValid = true;
+    ctx.stroke();
+    s.drawn = pts.length - 1;
+  }
+  ctx.restore();
+}
+
+function renderLive() {
+  if (liveRaf) {
+    cancelAnimationFrame(liveRaf);
+    liveRaf = 0;
+  }
+  if (liveBox) liveCtx.clearRect(liveBox.x, liveBox.y, liveBox.w, liveBox.h);
+  else clearLayer(liveCtx, liveCanvas);
+  liveBox = { x: 0, y: 0, w: 0, h: 0 };
+  if (!current) return;
+
+  const area = drawArea();
+  if (current.tool !== "pen") {
+    drawStroke(liveCtx, current, area);
+    /* Shapes and highlights can shrink or turn; clear the layer next time. */
+    liveBox = null;
+    return;
   }
 
-  /* Blit the finished ink in device pixels; the current stroke is the only
-     thing that needs a fresh path on every frame. */
-  ctx.save();
-  ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.drawImage(inkCanvas, 0, 0);
-  ctx.restore();
-  if (current) drawStroke(ctx, current, area);
+  /* The bridge to the newest sample, then a little ahead of it: the browser
+     predicts where the pen will be by the time this frame is visible. The
+     guess is never stored or sent. */
+  const pts = current.points;
+  const last = pts.length - 1;
+  const trail = [];
+  if (last > 0) trail.push([(pts[last - 1][0] + pts[last][0]) / 2, (pts[last - 1][1] + pts[last][1]) / 2]);
+  trail.push(pts[last], ...current.ahead);
+  if (trail.length < 2) return;
+  liveCtx.save();
+  liveCtx.lineCap = "round";
+  liveCtx.lineJoin = "round";
+  liveCtx.strokeStyle = current.color;
+  liveCtx.lineWidth = current.width;
+  liveCtx.beginPath();
+  let x1 = Infinity;
+  let y1 = Infinity;
+  let x2 = -Infinity;
+  let y2 = -Infinity;
+  trail.forEach((point, index) => {
+    const x = point[0] * area.width;
+    const y = point[1] * area.height;
+    if (index) liveCtx.lineTo(x, y);
+    else liveCtx.moveTo(x, y);
+    x1 = Math.min(x1, x);
+    y1 = Math.min(y1, y);
+    x2 = Math.max(x2, x);
+    y2 = Math.max(y2, y);
+  });
+  liveCtx.stroke();
+  liveCtx.restore();
+  const reach = current.width / 2 + 2;
+  const x = Math.floor(x1 - reach);
+  const y = Math.floor(y1 - reach);
+  liveBox = { x, y, w: Math.ceil(x2 + reach) - x, h: Math.ceil(y2 + reach) - y };
+}
+
+/* Settle the finished stroke into the page. */
+function settleCurrent(area = drawArea()) {
+  const s = current;
+  current = null;
+  if (!s) return;
+  if (s.tool === "pen") {
+    s.ahead = [];
+    appendPen(s, area);
+    const pts = s.points;
+    const last = pts.length - 1;
+    if (last > 0) {
+      ctx.save();
+      ctx.lineCap = "round";
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.width;
+      ctx.beginPath();
+      ctx.moveTo((pts[last - 1][0] + pts[last][0]) / 2 * area.width, (pts[last - 1][1] + pts[last][1]) / 2 * area.height);
+      ctx.lineTo(pts[last][0] * area.width, pts[last][1] * area.height);
+      ctx.stroke();
+      ctx.restore();
+    }
+  } else {
+    drawStroke(ctx, s, area);
+  }
+  renderLive();
 }
 
 /* --- laser trail -------------------------------------------- */
 
 function renderLaser(now = performance.now()) {
   if (!laserCtx) return;
+  cancelAnimationFrame(laserRaf);
+  laserRaf = 0;
   const area = drawArea();
   const W = area.width;
   const H = area.height;
@@ -427,9 +541,7 @@ function renderLaser(now = performance.now()) {
   laserCtx.restore();
 
   if (!laser.points.length && !laser.pressed) laser.active = false;
-  if (laser.points.length || laser.active) {
-    requestAnimationFrame((next) => renderLaser(next));
-  }
+  if (laser.points.length || laser.active) laserRaf = requestAnimationFrame(renderLaser);
 }
 
 function addLaserPoint(nx, ny) {
@@ -440,7 +552,7 @@ function addLaserPoint(nx, ny) {
     if (laser.points.length > 240) laser.points.shift();
   }
   laser.active = true;
-  renderLaser(now);
+  if (!laserRaf) laserRaf = requestAnimationFrame(renderLaser);
 }
 
 /* --- eraser (local preview) --------------------------------- */
@@ -497,17 +609,17 @@ function eraseLocally(nx, ny) {
       changed = true;
     }
   }
-  if (changed) {
-    baseValid = false;
-    scheduleRender();
-  }
+  if (changed) scheduleRender();
 }
 
 /* --- pairing ------------------------------------------------ */
 
 let peer = null;
 let conn = null;
+let fast = null;
 let retryTimer = 0;
+let pingTimer = 0;
+let latency = null;
 let peerLoading = null;
 const outbox = [];
 
@@ -535,35 +647,67 @@ function setConnection(kind, text) {
   updateUndoUI();
 }
 
-function send(message, { immediate = false, volatile = false } = {}) {
+function send(message, { immediate = false } = {}) {
   if (!message) return;
-  if (immediate) {
-    if (conn?.open) {
-      try { conn.send(message); } catch {}
-    }
-    return;
-  }
-  if (conn?.open) {
+  /* Anything queued while offline goes first, or a stroke could arrive
+     before the one it was drawn after. */
+  if (conn?.open && (immediate || !outbox.length)) {
     try {
       conn.send(message);
       return;
     } catch {}
   }
-  /* Cursor updates go stale immediately; replaying a trail of old pointers
-     after a reconnect would only make the studio jump around. */
-  if (!volatile && outbox.length < 900) outbox.push(message);
+  if (!immediate && outbox.length < 900) outbox.push(message);
 }
 
 function flushOutbox() {
   while (conn?.open && outbox.length) {
-    const message = outbox.shift();
-    try { conn.send(message); } catch { break; }
+    try { conn.send(outbox[0]); } catch { break; }
+    outbox.shift();
+  }
+}
+
+/* Fast messages carry points or a cursor position. They must never overtake
+   queued ink, and they are worthless once stale. */
+function sendFast(message) {
+  return !outbox.length && !!fast?.send(message);
+}
+
+const gestures = createGestureSender({
+  reliable: send,
+  fast: sendFast,
+  fastOpen: () => !outbox.length && !!fast?.open,
+});
+
+function dropLink() {
+  clearInterval(pingTimer);
+  fast?.close();
+  fast = null;
+  conn = null;
+  latency = null;
+}
+
+/* Shown beside the status, so a slow Wi-Fi is not mistaken for a slow pad. */
+function measureLatency() {
+  if (pointerId !== null || document.hidden) return;
+  const ping = { t: "ping", at: performance.now() };
+  if (!sendFast(ping)) send(ping, { immediate: true });
+}
+
+function noteLatency(at) {
+  const sample = performance.now() - Number(at);
+  if (!Number.isFinite(sample) || sample < 0) return;
+  latency = latency === null ? sample : latency * 0.6 + sample * 0.4;
+  if (pointerId === null && state.connected) {
+    statusText.textContent = `Connected · ${Math.max(1, Math.round(latency))} ms`;
   }
 }
 
 function onMessage(message) {
   if (!message || typeof message !== "object") return;
-  if (message.t === "welcome") {
+  if (message.t === "pong") {
+    noteLatency(message.at);
+  } else if (message.t === "welcome") {
     if (message.theme === "dark" || message.theme === "light") applyTheme(message.theme);
     setPaused(!!message.paused);
     if (message.style && !state.colorTouched) {
@@ -606,20 +750,25 @@ function tryConnect() {
     if (conn !== next) return;
     setConnection("connected", "Connected to studio");
     gate.hidden = true;
-    const area = drawArea();
-    send({ t: "hello", v: 1, aspect: area.width / area.height, theme: state.theme }, { immediate: true });
+    fast?.close();
+    fast = openFastChannel(next, (message) => {
+      if (conn === next) onMessage(message);
+    });
+    sayHello();
+    clearInterval(pingTimer);
+    pingTimer = setInterval(measureLatency, 2000);
   });
-  next.on("data", onMessage);
-  next.on("close", () => {
-    if (conn === next) conn = null;
+  next.on("data", (message) => {
+    if (conn === next) onMessage(message);
+  });
+  const lost = () => {
+    if (conn !== next) return;
+    dropLink();
     setConnection("connecting", "Disconnected — looking for the studio…");
     scheduleRetry();
-  });
-  next.on("error", () => {
-    if (conn === next) conn = null;
-    setConnection("connecting", "Disconnected — looking for the studio…");
-    scheduleRetry();
-  });
+  };
+  next.on("close", lost);
+  next.on("error", lost);
 }
 
 function scheduleRetry() {
@@ -642,9 +791,10 @@ async function connectPad(code) {
   }
 
   clearTimeout(retryTimer);
-  try { conn?.close(); } catch {}
+  const previous = conn;
+  dropLink();
+  try { previous?.close(); } catch {}
   try { peer?.destroy(); } catch {}
-  conn = null;
 
   peer = new Peer(PEER_OPTIONS);
   peer.on("open", () => {
@@ -798,6 +948,15 @@ function showHint(tool) {
 }
 
 function setTool(tool) {
+  /* The highlighter brings its own ink; put the pen's back afterwards. */
+  if (tool === "highlight" && state.tool !== "highlight") {
+    state.widthBeforeHighlight = state.width;
+  } else if (tool !== "highlight" && state.tool === "highlight" && state.widthBeforeHighlight) {
+    if (!state.colorTouched) state.color = DEFAULT_INK[state.theme];
+    state.width = state.widthBeforeHighlight;
+    updateColourUI();
+    updateWidthUI();
+  }
   state.tool = tool;
   document.querySelectorAll(".pad-tool").forEach((button) => {
     const on = button.dataset.tool === tool;
@@ -818,7 +977,8 @@ function setTool(tool) {
   updateRemoteHint();
   showHint(tool);
   closePalette();
-  if (lastCursorPoint && state.connected && !state.paused) queueCursor(lastCursorPoint);
+  /* Refresh the mark so it shows the tool that is now in hand. */
+  if (lastCursorPoint) showCursor(lastCursorPoint, "rest");
 }
 
 document.querySelectorAll(".pad-tool").forEach((button) => {
@@ -856,6 +1016,7 @@ function paintPenOnly() {
   penOnlyText.textContent = `Pen only: ${on ? "on" : "off"}`;
   penOnlyBtn.classList.toggle("is-on", on);
   penOnlyBtn.setAttribute("aria-pressed", String(on));
+  paintTouchMode();
   penOnlyBtn.title = on
     ? "Fingers and palms are ignored. Tap to draw with a finger instead."
     : "Finger drawing is on. Palms are still ignored. Tap to require a stylus.";
@@ -887,18 +1048,26 @@ penOnlyBtn.addEventListener("click", () => {
 
 /* Contact geometry is reported in CSS pixels. A fingertip is usually under
    20px across; a resting palm is much wider. */
+const PALM_SIZE = 34;
+/* A hand rests on the glass a moment before and after the pen does. */
+const PEN_GUARD_MS = 900;
+/* Shorter for buttons: the other hand may really be reaching for a tool. */
+const PEN_TAP_GUARD_MS = 350;
+
 function isPalm(event) {
   if (event.pointerType !== "touch") return false;
-  const width = Number(event.width) || 0;
-  const height = Number(event.height) || 0;
-  return Math.max(width, height) >= 34;
+  return Math.max(Number(event.width) || 0, Number(event.height) || 0) >= PALM_SIZE;
 }
+
+const penDown = () => pointerId !== null && pointerKind === "pen";
+const penNear = () => penDown() || performance.now() - penNearAt < PEN_GUARD_MS;
+const penTapping = () => penDown() || performance.now() - penContactAt < PEN_TAP_GUARD_MS;
 
 function acceptsPointer(event) {
   if (event.pointerType === "pen" || event.pointerType === "mouse") return true;
   if (event.pointerType !== "touch") return false;
   if (state.penOnly === "on") return false;
-  if (isPalm(event)) return false;
+  if (isPalm(event) || penNear()) return false;
   /* A second finger means a gesture (usually a pinch), not another stroke. */
   for (const id of touchIds) {
     if (id !== event.pointerId) return false;
@@ -906,54 +1075,145 @@ function acceptsPointer(event) {
   return true;
 }
 
-/* --- cursor on the studio -----------------------------------
+/* Pointer events alone cannot stop the browser from scrolling, zooming or
+   turning a resting palm into a button press; only cancelling the touch
+   itself can. These run before any other handler.
 
-   The pad shows only ink under the pen, which is hidden by the hand. The
-   studio draws this little ring instead, so it is obvious where the next
-   mark will land. Cursor updates are deliberately lossy: they never enter
-   the offline outbox. */
+   The stylus is also a touch. Safari marks it touchType "stylus"; elsewhere
+   it is recognised by the pen pointerdown that came just before it. */
+const isZoomed = () => (window.visualViewport?.scale || 1) > 1.01;
+const stylusTouches = new Set();
+let penPressed = null;
+const isStylusTouch = (touch) => touch.touchType === "stylus" || stylusTouches.has(touch.identifier);
 
-function flushCursor() {
-  cursorTimer = 0;
-  const point = cursorPending;
-  cursorPending = null;
+function learnStylus(touch) {
+  if (touch.touchType || !penPressed || performance.now() - penPressed.t > 80) return;
+  if (Math.hypot(touch.clientX - penPressed.x, touch.clientY - penPressed.y) < 3) {
+    stylusTouches.add(touch.identifier);
+  }
+}
+const rejectedTouches = new Set();
+
+function isTyping() {
+  return !gate.hidden || !textSheet.hidden;
+}
+
+function rejectTouch(touch, onPaper) {
+  if (isStylusTouch(touch)) return false;
+  const size = 2 * Math.max(Number(touch.radiusX) || 0, Number(touch.radiusY) || 0);
+  if (onPaper) {
+    if (state.penOnly !== "on") return penNear() || size >= PALM_SIZE;
+    /* If the page was pinched larger before Pen only was switched on, two
+       fingers may still pinch it back, as long as nobody is writing. */
+    return !isZoomed() || penNear();
+  }
+  return penTapping() || size >= PALM_SIZE;
+}
+
+document.addEventListener("touchstart", (event) => {
+  if (isTyping()) return;
+  const onPaper = event.target === canvas || event.target === surface;
+  let rejected = false;
+  for (const touch of event.changedTouches) {
+    learnStylus(touch);
+    if (isStylusTouch(touch) && onPaper) {
+      rejected = true;
+    } else if (rejectTouch(touch, onPaper)) {
+      rejectedTouches.add(touch.identifier);
+      rejected = true;
+    }
+  }
+  if (rejected && event.cancelable) event.preventDefault();
+}, { capture: true, passive: false });
+
+document.addEventListener("touchmove", (event) => {
+  if (isTyping()) return;
+  for (const touch of event.changedTouches) {
+    const onPaper = event.target === canvas || event.target === surface;
+    if (rejectedTouches.has(touch.identifier) || (onPaper && penNear())) {
+      if (event.cancelable) event.preventDefault();
+      return;
+    }
+  }
+}, { capture: true, passive: false });
+
+/* A palm usually lands on the dock first and the pen follows, so a button
+   press is judged again when it is released. */
+document.addEventListener("touchend", (event) => {
+  for (const touch of event.changedTouches) {
+    const rejected = rejectedTouches.delete(touch.identifier);
+    const stylus = isStylusTouch(touch);
+    stylusTouches.delete(touch.identifier);
+    if (isTyping() || stylus) continue;
+    const onPaper = event.target === canvas || event.target === surface;
+    if ((rejected || (!onPaper && penTapping())) && event.cancelable) event.preventDefault();
+  }
+}, { capture: true, passive: false });
+
+document.addEventListener("touchcancel", (event) => {
+  for (const touch of event.changedTouches) {
+    rejectedTouches.delete(touch.identifier);
+    stylusTouches.delete(touch.identifier);
+  }
+}, { capture: true });
+
+/* Safari's own pinch events ignore touch-action once a gesture has begun. */
+for (const type of ["gesturestart", "gesturechange"]) {
+  document.addEventListener(type, (event) => {
+    if (penNear() || (state.penOnly === "on" && !isZoomed())) event.preventDefault();
+  }, { passive: false });
+}
+
+/* Long-press menus, text selection and drags would all end a stroke. */
+for (const type of ["contextmenu", "selectstart", "dragstart"]) {
+  document.addEventListener(type, (event) => {
+    if (!event.target.closest?.("input, textarea")) event.preventDefault();
+  });
+}
+
+function paintTouchMode() {
+  surface.classList.toggle("is-pen-only", state.penOnly === "on");
+  surface.classList.toggle("is-zoomed", isZoomed());
+}
+
+/* --- the mark on the studio ----------------------------------
+
+   Hovering the pen above the glass shows a mark on the big screen at the
+   spot where it will land. Positions are sent the moment they arrive, on
+   the lossy channel: only the newest one matters. While the pen is down the
+   studio places the mark itself, from the stroke. */
+
+function sendCursor(message, { mustArrive = false } = {}) {
+  if (!state.connected || state.paused) return;
+  cursorSeq += 1;
+  const full = { t: "cursor", q: cursorSeq, ...message };
+  const sent = sendFast(full);
+  if (mustArrive || !sent) send(full, { immediate: true });
+}
+
+function showCursor(point, mode = "hover") {
   if (!point || !state.connected || state.paused) return;
-  cursorLastSent = performance.now();
-  send({
-    t: "cursor",
+  clearTimeout(cursorHideTimer);
+  cursorHideTimer = 0;
+  lastCursorPoint = point;
+  sendCursor({
     x: point[0],
     y: point[1],
     tool: state.tool,
     stroke: state.color,
     width: state.width,
+    mode,
     visible: true,
-  }, { volatile: true });
-}
-
-function queueCursor(point) {
-  if (!state.connected || state.paused || !point) return;
-  clearTimeout(cursorHideTimer);
-  cursorHideTimer = 0;
-  lastCursorPoint = point;
-  cursorPending = point;
-  if (cursorTimer) return;
-  cursorTimer = setTimeout(flushCursor, Math.max(0, 16 - (performance.now() - cursorLastSent)));
+  }, { mustArrive: mode === "rest" });
 }
 
 function hideCursor() {
-  const hadCursor = !!lastCursorPoint || !!cursorPending;
-  clearTimeout(cursorHideTimer);
-  cursorHideTimer = 0;
-  clearTimeout(cursorTimer);
-  cursorTimer = 0;
-  cursorPending = null;
-  lastCursorPoint = null;
-  if (hadCursor && state.connected && !state.paused) {
-    send({ t: "cursor", visible: false }, { volatile: true });
-  }
+  const hadCursor = !!lastCursorPoint;
+  resetCursor();
+  if (hadCursor) sendCursor({ visible: false }, { mustArrive: true });
 }
 
-function scheduleCursorHide(delay = 1700) {
+function scheduleCursorHide(delay) {
   clearTimeout(cursorHideTimer);
   cursorHideTimer = setTimeout(hideCursor, delay);
 }
@@ -961,10 +1221,19 @@ function scheduleCursorHide(delay = 1700) {
 function resetCursor() {
   clearTimeout(cursorHideTimer);
   cursorHideTimer = 0;
-  clearTimeout(cursorTimer);
-  cursorTimer = 0;
-  cursorPending = null;
   lastCursorPoint = null;
+}
+
+/* The pen left the glass. A tablet that senses hover will report the pen
+   again within a frame or two; on one that cannot, the mark stays where the
+   last stroke ended, as the only reference the writer has. */
+function penAway() {
+  if (!lastCursorPoint) return;
+  if (hoverSeen) {
+    scheduleCursorHide(250);
+  } else {
+    scheduleCursorHide(6000);
+  }
 }
 
 /* --- pointer input ------------------------------------------ */
@@ -1017,33 +1286,6 @@ function insidePoint(point, area = drawArea()) {
     && point.y >= area.top && point.y <= area.top + area.height;
 }
 
-/* Coalesce move samples into one message per animation frame, then flush
-   immediately before the matching end message so no ink is lost. */
-function queueMove(id, points) {
-  if (!id || !points?.length) return;
-  if (!pendingMove || pendingMove.id !== id) pendingMove = { id, pts: [] };
-  for (const point of points) pendingMove.pts.push(point);
-  if (!moveRaf) moveRaf = requestAnimationFrame(flushMove);
-}
-
-function flushMove() {
-  if (moveRaf) {
-    cancelAnimationFrame(moveRaf);
-    moveRaf = 0;
-  }
-  const pending = pendingMove;
-  pendingMove = null;
-  if (pending?.pts.length) send({ t: "move", id: pending.id, pts: pending.pts });
-}
-
-function cancelMove() {
-  if (moveRaf) {
-    cancelAnimationFrame(moveRaf);
-    moveRaf = 0;
-  }
-  pendingMove = null;
-}
-
 function stylePayload() {
   return {
     stroke: state.color,
@@ -1056,6 +1298,8 @@ function stylePayload() {
 }
 
 function beginGesture(event) {
+  /* The pen always wins: a finger or palm that got in first is undone. */
+  if (event.pointerType === "pen" && pointerKind === "touch" && pointerId !== null) cancelGesture();
   if (pointerId !== null) return;
   if (!acceptsPointer(event)) return;
   if (state.paused) return;
@@ -1063,13 +1307,14 @@ function beginGesture(event) {
 
   const point = norm(event, drawArea());
   pointerId = event.pointerId;
+  pointerKind = event.pointerType;
   /* Touch pointers are left uncaptured so a second finger can start a pinch
      and the browser can take the gesture over from a finger stroke. */
   if (event.pointerType !== "touch") {
     try { canvas.setPointerCapture(event.pointerId); } catch {}
   }
-  if (CURSOR_TOOLS.has(state.tool)) queueCursor(point);
-  else hideCursor();
+  clearTimeout(cursorHideTimer);
+  lastCursorPoint = point;
   toolHint.classList.add("is-hidden");
   closePalette();
 
@@ -1080,25 +1325,25 @@ function beginGesture(event) {
     state.textPoint = point;
     openTextSheet();
     endPointer();
-    scheduleCursorHide(2500);
+    showCursor(point, "rest");
     return;
   }
 
   if (state.tool === "laser") {
     laser.pressed = true;
     addLaserPoint(point[0], point[1]);
-    send({ t: "begin", id, tool: "laser", x: point[0], y: point[1] });
+    gestures.begin({ id, tool: "laser", x: point[0], y: point[1] });
     return;
   }
 
   if (state.tool === "eraser") {
     eraseLocally(point[0], point[1]);
-    send({ t: "begin", id, tool: "eraser", x: point[0], y: point[1] });
+    gestures.begin({ id, tool: "eraser", x: point[0], y: point[1] });
     return;
   }
 
   if (state.tool === "select" || state.tool === "hand") {
-    send({ t: "begin", id, tool: state.tool, x: point[0], y: point[1] });
+    gestures.begin({ id, tool: state.tool, x: point[0], y: point[1] });
     return;
   }
 
@@ -1113,15 +1358,22 @@ function beginGesture(event) {
     points: [point],
     start: point,
     end: point,
+    drawn: 0,
+    ahead: [],
   };
   strokes.push(current);
   undone.length = 0;
-  send({ t: "begin", id, tool: current.tool, x: point[0], y: point[1], style: stylePayload() });
-  scheduleRender();
+  gestures.begin({ id, tool: current.tool, x: point[0], y: point[1], style: stylePayload() });
+  if (current.tool === "pen") appendPen(current, drawArea());
+  else scheduleLive();
 }
 
 function moveGesture(event) {
   if (pointerId !== event.pointerId || !activeGesture) return;
+  if (pointerKind === "touch" && isPalm(event)) {
+    cancelGesture();
+    return;
+  }
   const events = typeof event.getCoalescedEvents === "function"
     ? event.getCoalescedEvents()
     : [];
@@ -1130,85 +1382,72 @@ function moveGesture(event) {
   const points = batch.map((item) => norm(item, area));
   const last = points[points.length - 1];
   if (!last) return;
-  const flat = points.flat();
   const tool = activeGesture.tool;
-  if (CURSOR_TOOLS.has(tool)) queueCursor(last);
+  lastCursorPoint = last;
+
+  /* Sent now, not on the next frame: that wait was most of the lag. */
+  gestures.points(points.flat());
 
   if (tool === "laser") {
     for (const point of points) addLaserPoint(point[0], point[1]);
-    queueMove(activeGesture.id, flat);
-    return;
-  }
-
-  if (tool === "eraser") {
+  } else if (tool === "eraser") {
     for (const point of points) eraseLocally(point[0], point[1]);
-    queueMove(activeGesture.id, flat);
-    return;
-  }
-
-  if (tool === "select" || tool === "hand") {
-    /* The studio only uses the newest position for these gestures. */
-    queueMove(activeGesture.id, last);
-    return;
-  }
-
-  if (!current) return;
-
-  if (FREEHAND_TOOLS.has(current.tool)) {
+  } else if (current && FREEHAND_TOOLS.has(current.tool)) {
     for (const point of points) current.points.push(point);
-    queueMove(current.id, flat);
-  } else if (LINEAR_TOOLS.has(current.tool) || SHAPE_TOOLS.has(current.tool)) {
+    if (current.tool === "pen") {
+      const ahead = pointerKind === "pen" && typeof event.getPredictedEvents === "function"
+        ? event.getPredictedEvents()
+        : [];
+      current.ahead = ahead.slice(0, 3).map((item) => norm(item, area));
+      appendPen(current, area);
+    }
+    scheduleLive();
+  } else if (current) {
     current.end = last;
-    queueMove(current.id, last);
+    if (LINEAR_TOOLS.has(current.tool)) current.points = [current.start, last];
+    scheduleLive();
   }
-  scheduleRender();
 }
 
 function endGesture(event) {
   if (pointerId !== event.pointerId) return;
-  const area = drawArea();
-  const finalPoint = event.type !== "pointercancel" ? norm(event, area) : null;
-  if (finalPoint) queueCursor(finalPoint);
-  const tool = activeGesture?.tool || state.tool;
-  const id = activeGesture?.id ?? seq;
+  if (pointerKind === "touch" && event.type === "pointercancel") {
+    /* The browser took the touch over for a gesture: it was not writing. */
+    cancelGesture();
+    return;
+  }
+  const finalPoint = event.type !== "pointercancel" ? norm(event, drawArea()) : null;
+  if (finalPoint) {
+    lastCursorPoint = finalPoint;
+    gestures.points(finalPoint);
+  }
+  gestures.end();
 
-  if (tool === "laser") {
+  if (activeGesture?.tool === "laser") {
     laser.pressed = false;
     laser.active = laser.points.length > 0;
-    if (finalPoint) queueMove(id, finalPoint);
-    flushMove();
-    send({ t: "end", id });
-    endPointer();
     renderLaser();
-    return;
   }
-
-  if (tool === "eraser" || tool === "select" || tool === "hand") {
-    if (finalPoint) queueMove(id, finalPoint);
-    flushMove();
-    send({ t: "end", id });
-    endPointer();
-    return;
-  }
-
   if (current) {
     if (finalPoint) {
-      if (FREEHAND_TOOLS.has(current.tool)) {
-        current.points.push(finalPoint);
-      } else if (LINEAR_TOOLS.has(current.tool) || SHAPE_TOOLS.has(current.tool)) {
-        current.end = finalPoint;
-      }
-      queueMove(current.id, finalPoint);
+      if (FREEHAND_TOOLS.has(current.tool)) current.points.push(finalPoint);
+      else current.end = finalPoint;
+      if (LINEAR_TOOLS.has(current.tool)) current.points = [current.start, current.end];
     }
-    flushMove();
-    send({ t: "end", id: current.id });
-    /* Base already holds the finished strokes, so appending this one is
-       cheaper than rebuilding every mark at the end of each stroke. */
-    if (baseValid) drawStroke(inkCtx, current, area);
+    settleCurrent();
+  }
+  endPointer();
+}
+
+/* Take back a touch that turned out to be a palm or a second finger. */
+function cancelGesture() {
+  gestures.cancel();
+  laser.pressed = false;
+  if (current) {
+    const index = strokes.indexOf(current);
+    if (index >= 0) strokes.splice(index, 1);
     current = null;
     scheduleRender();
-  } else {
-    flushMove();
   }
   endPointer();
 }
@@ -1216,6 +1455,7 @@ function endGesture(event) {
 function endPointer() {
   const id = pointerId;
   pointerId = null;
+  pointerKind = null;
   activeGesture = null;
   try {
     if (id !== null && canvas.hasPointerCapture?.(id)) canvas.releasePointerCapture(id);
@@ -1223,95 +1463,132 @@ function endPointer() {
   updateUndoUI();
 }
 
+function notePen(event) {
+  if (event.pointerType !== "pen") return;
+  penNearAt = performance.now();
+  if (event.type === "pointerdown") penPressed = { x: event.clientX, y: event.clientY, t: penNearAt };
+  if (event.buttons || event.type === "pointerup" || event.type === "pointerdown") penContactAt = penNearAt;
+}
+
+/* Show the mark for a pen held above the glass (or a mouse, on a laptop). */
+function hoverPointer(event) {
+  if (pointerId !== null || state.paused || isTyping()) return;
+  if (event.pointerType !== "pen" && event.pointerType !== "mouse") return;
+  if (event.buttons !== 0) return;
+  const area = drawArea();
+  const point = layoutPoint(event);
+  if (!insidePoint(point, area)) {
+    if (lastCursorPoint) hideCursor();
+    return;
+  }
+  /* The events fired as the pen lifts are not a hover. */
+  if (event.pointerType === "pen" && event.type === "pointermove"
+    && performance.now() - penLiftedAt > 40) hoverSeen = true;
+  showCursor(normPoint(point, area));
+}
+
+/* Someone trying to draw with a finger deserves an explanation; a palm
+   resting beside the pen does not. */
+const fingerStarts = new Map();
+
+function watchFinger(event) {
+  if (event.type === "pointerdown") {
+    fingerStarts.set(event.pointerId, [event.clientX, event.clientY]);
+    return;
+  }
+  const start = fingerStarts.get(event.pointerId);
+  if (!start || state.paused || touchIds.size > 1 || isPalm(event)) return;
+  if (performance.now() - penNearAt < 5000) return;
+  if (Math.hypot(event.clientX - start[0], event.clientY - start[1]) < 24) return;
+  fingerStarts.delete(event.pointerId);
+  noteFingerRejected();
+}
+
+function forgetTouch(event) {
+  touchIds.delete(event.pointerId);
+  fingerStarts.delete(event.pointerId);
+}
+
+/* Pen activity anywhere on the page counts, including over the dock. */
+for (const type of ["pointerdown", "pointermove", "pointerup"]) {
+  document.addEventListener(type, notePen, { capture: true, passive: true });
+}
+
 canvas.addEventListener("pointerdown", (event) => {
   if (event.pointerType === "touch") {
     touchIds.add(event.pointerId);
-    if (!state.paused && (state.penOnly === "on" || isPalm(event))) noteFingerRejected();
+    if (state.penOnly === "on") watchFinger(event);
+    /* A second finger turns a finger stroke into a pinch. */
+    if (pointerKind === "touch" && pointerId !== null) cancelGesture();
   }
   beginGesture(event);
 });
 canvas.addEventListener("pointermove", (event) => {
-  if (pointerId === null) {
-    /* Apple Pencil hover (and a mouse while testing) paints the cursor on
-       the studio before the tip touches down. */
-    if (!state.paused && textSheet.hidden
-      && event.buttons === 0
-      && (event.pointerType === "pen" || event.pointerType === "mouse")) {
-      const area = drawArea();
-      const point = layoutPoint(event);
-      if (insidePoint(point, area)) {
-        queueCursor(normPoint(point, area));
-        scheduleCursorHide(2200);
-      } else if (lastCursorPoint) {
-        hideCursor();
-      }
-    }
-    return;
-  }
-  moveGesture(event);
+  if (pointerId !== null) moveGesture(event);
+  else if (event.pointerType === "touch") watchFinger(event);
+  else hoverPointer(event);
 });
+canvas.addEventListener("pointerenter", hoverPointer);
 canvas.addEventListener("pointerup", (event) => {
   const active = pointerId === event.pointerId;
+  if (active) penLiftedAt = performance.now();
   endGesture(event);
-  if (event.pointerType === "touch") touchIds.delete(event.pointerId);
+  if (event.pointerType === "touch") forgetTouch(event);
   if (!active) return;
   if (event.pointerType === "touch") hideCursor();
-  else scheduleCursorHide();
+  else penAway();
 });
 canvas.addEventListener("pointercancel", (event) => {
   const active = pointerId === event.pointerId;
   endGesture(event);
-  if (event.pointerType === "touch") touchIds.delete(event.pointerId);
+  if (event.pointerType === "touch") forgetTouch(event);
   if (active) hideCursor();
 });
-canvas.addEventListener("pointerleave", () => {
-  if (pointerId === null) hideCursor();
+canvas.addEventListener("pointerleave", (event) => {
+  if (pointerId !== null || event.pointerType === "touch") return;
+  /* Lifting the pen also "leaves" the page; penAway() handles that one. */
+  if (performance.now() - penLiftedAt < 120) penAway();
+  else if (hoverSeen || event.pointerType === "mouse") hideCursor();
 });
+
 /* --- undo / redo / clear ------------------------------------ */
 
 function finishCurrent() {
   if (!current) return;
-  current = null;
-  baseValid = false;
-  scheduleRender();
+  gestures.end();
+  settleCurrent();
 }
 
 undoBtn.addEventListener("click", () => {
   finishCurrent();
-  cancelMove();
   if (strokes.length) {
     undone.push(strokes.pop());
-    baseValid = false;
     scheduleRender();
   }
-  send({ t: "undo" });
+  gestures.command({ t: "undo" });
   updateUndoUI();
 });
 
 redoBtn.addEventListener("click", () => {
   finishCurrent();
-  cancelMove();
   if (undone.length) {
     strokes.push(undone.pop());
-    baseValid = false;
     scheduleRender();
   }
-  send({ t: "redo" });
+  gestures.command({ t: "redo" });
   updateUndoUI();
 });
 
 $("padClear").addEventListener("click", () => {
   if (!window.confirm("Clear the studio canvas and this pad?")) return;
-  cancelMove();
   strokes.length = 0;
   undone.length = 0;
   laser.points = [];
   laser.active = false;
   current = null;
-  baseValid = false;
   scheduleRender();
   renderLaser();
-  send({ t: "clear" });
+  gestures.command({ t: "clear" });
   updateUndoUI();
 });
 
@@ -1351,9 +1628,8 @@ function addText() {
   };
   strokes.push(item);
   undone.length = 0;
-  baseValid = false;
   scheduleRender();
-  send({
+  gestures.command({
     t: "text",
     x: point[0],
     y: point[1],
@@ -1401,11 +1677,27 @@ $("padConnectBtn").addEventListener("click", () => {
 /* --- status, sizing and start ------------------------------- */
 
 window.addEventListener("resize", resize);
-if (window.visualViewport) window.visualViewport.addEventListener("resize", resize);
+/* Pinching fires this many times a second and does not change the layout,
+   so there is nothing to rebuild unless the page really changed size. */
+if (window.visualViewport) {
+  window.visualViewport.addEventListener("resize", () => {
+    paintTouchMode();
+    const width = Math.round(canvas.clientWidth * state.dpr);
+    const height = Math.round(canvas.clientHeight * state.dpr);
+    if (width !== canvas.width || height !== canvas.height) resize();
+  });
+}
+/* The dock decides where the paper ends. */
+if (window.ResizeObserver && dock) {
+  let dockHeight = 0;
+  new ResizeObserver(() => {
+    if (dockHeight && dock.offsetHeight !== dockHeight && pointerId === null) resize();
+    dockHeight = dock.offsetHeight;
+  }).observe(dock);
+}
 
-/* Fingers are reserved for gestures. Pinch-zoom is allowed so the pad can
-   be resized without leaving ink behind; the canvas itself only accepts a
-   stylus unless Pen only is switched off. */
+/* With Pen only on, the paper ignores every touch that is not the stylus.
+   Switched off, a finger draws and two fingers pinch. */
 applyTheme(initialTheme);
 loadPenPref();
 paintPenOnly();
