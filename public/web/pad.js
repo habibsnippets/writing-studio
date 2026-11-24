@@ -9,7 +9,7 @@
    shapes, connectors and text.
    ============================================================ */
 
-import { createGestureSender, openFastChannel } from "./pad-wire.js?v=20261124g";
+import { createGestureSender, openFastChannel } from "./pad-wire.js?v=20261124h";
 
 const PEER_PREFIX = "wstudio-pad-";
 const PEER_OPTIONS = {
@@ -1191,7 +1191,7 @@ function sendCursor(message, { mustArrive = false } = {}) {
   if (mustArrive || !sent) send(full, { immediate: true });
 }
 
-function showCursor(point, mode = "hover") {
+function showCursor(point, mode = "hover", path = null) {
   if (!point || !state.connected || state.paused) return;
   clearTimeout(cursorHideTimer);
   cursorHideTimer = 0;
@@ -1203,6 +1203,7 @@ function showCursor(point, mode = "hover") {
     stroke: state.color,
     width: state.width,
     mode,
+    ...(path && path.length > 2 ? { pts: path } : {}),
     visible: true,
   }, { mustArrive: mode === "rest" });
 }
@@ -1473,8 +1474,7 @@ function notePen(event) {
 /* Show the mark for a pen held above the glass (or a mouse, on a laptop). */
 function hoverPointer(event) {
   if (pointerId !== null || state.paused || isTyping()) return;
-  if (event.pointerType !== "pen" && event.pointerType !== "mouse") return;
-  if (event.buttons !== 0) return;
+  if (event.pointerType === "touch" || event.buttons !== 0) return;
   const area = drawArea();
   const point = layoutPoint(event);
   if (!insidePoint(point, area)) {
@@ -1483,8 +1483,42 @@ function hoverPointer(event) {
   }
   /* The events fired as the pen lifts are not a hover. */
   if (event.pointerType === "pen" && event.type === "pointermove"
-    && performance.now() - penLiftedAt > 40) hoverSeen = true;
-  showCursor(normPoint(point, area));
+    && performance.now() - penLiftedAt > 40) noteHover();
+  /* Every sample since the last event, so the traced path is as smooth as
+     the pen's real movement. */
+  const samples = event.type === "pointermove" && typeof event.getCoalescedEvents === "function"
+    ? event.getCoalescedEvents().slice(-24)
+    : [];
+  const path = samples.map((item) => norm(item, area)).flat();
+  const at = normPoint(point, area);
+  if (path.length) path.splice(-2, 2, at[0], at[1]);
+  showCursor(at, "hover", path);
+}
+
+/* Whether a pen above the glass is reported at all depends on the iPad and
+   the Pencil. Say which it is, once, instead of leaving the writer guessing. */
+let hoverExplained = false;
+let strokesWithoutHover = 0;
+
+function flashHint(text, ms = 4200) {
+  toolHint.textContent = text;
+  toolHint.classList.remove("is-hidden");
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => toolHint.classList.add("is-hidden"), ms);
+}
+
+function noteHover() {
+  if (hoverSeen) return;
+  hoverSeen = true;
+  flashHint("Hover tracking is on — the studio follows your pen");
+}
+
+function notePenStroke() {
+  if (hoverSeen || hoverExplained) return;
+  strokesWithoutHover += 1;
+  if (strokesWithoutHover < 5) return;
+  hoverExplained = true;
+  flashHint("No hover signal from this tablet and pen — the studio can only follow the pen while it touches", 7000);
 }
 
 /* Someone trying to draw with a finger deserves an explanation; a palm
@@ -1537,6 +1571,7 @@ canvas.addEventListener("pointerup", (event) => {
   if (!active) return;
   if (event.pointerType === "touch") hideCursor();
   else penAway();
+  if (event.pointerType === "pen") notePenStroke();
 });
 canvas.addEventListener("pointercancel", (event) => {
   const active = pointerId === event.pointerId;

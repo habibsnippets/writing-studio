@@ -14,7 +14,7 @@
    ============================================================ */
 
 import { currentTheme } from "../theme-colors.js";
-import { createGestureReceiver, openFastChannel } from "./pad-wire.js?v=20261124g";
+import { createGestureReceiver, openFastChannel } from "./pad-wire.js?v=20261124h";
 
 const PEER_PREFIX = "wstudio-pad-";
 const PEER_OPTIONS = {

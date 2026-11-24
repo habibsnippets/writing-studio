@@ -7052,7 +7052,10 @@ export function mountCanvas(opts = {}) {
   const PAD_DRAW_TOOLS = new Set([
     "pen", "highlight", "rect", "diamond", "ellipse", "line", "arrow",
   ]);
-  const pad = { gesture: null, aspect: null, cursor: null };
+  const pad = { gesture: null, aspect: null, cursor: null, trail: [] };
+  /* How long the path of a hovering pen stays visible. */
+  const PAD_TRAIL_MS = 900;
+  const PAD_TRAIL_MAX = 400;
 
   /* The tablet's surface is fitted into the visible canvas at its own aspect
      ratio, so a circle drawn on the pad is a circle on the screen even when
@@ -7252,8 +7255,13 @@ export function mountCanvas(opts = {}) {
     if (previous) padCursorCtx.clearRect(previous.x, previous.y, previous.w, previous.h);
     else padCursorCtx.clearRect(0, 0, w, h);
 
+    if (!state.isOpen || state.exportMode) return;
+    const trail = drawPadTrail();
     const cursor = pad.cursor;
-    if (!cursor || !state.isOpen || state.exportMode) return;
+    if (!cursor) {
+      padCursorDrawn = trail;
+      return;
+    }
 
     const { px, py } = padPoint(cursor.x, cursor.y);
     const tail = cursor.mode === "down" ? drawPadTail({ px, py }) : null;
@@ -7350,10 +7358,92 @@ export function mountCanvas(opts = {}) {
       right = Math.max(right, tail.x + tail.w);
       bottom = Math.max(bottom, tail.y + tail.h);
     }
+    if (trail) {
+      left = Math.min(left, trail.x);
+      top = Math.min(top, trail.y);
+      right = Math.max(right, trail.x + trail.w);
+      bottom = Math.max(bottom, trail.y + trail.h);
+    }
     /* Whole pixels, so clearing never leaves an antialiased fringe. */
     left = Math.floor(left);
     top = Math.floor(top);
     padCursorDrawn = { x: left, y: top, w: Math.ceil(right) - left, h: Math.ceil(bottom) - top };
+  }
+
+  /* The path a hovering pen has just taken: a thin line that fades out, so
+     the movement can be followed and never mistaken for ink. Keeps itself
+     repainting until it is gone. Returns the painted box. */
+  function drawPadTrail() {
+    const now = performance.now();
+    const trail = pad.trail;
+    let expired = 0;
+    while (expired < trail.length && now - trail[expired].t > PAD_TRAIL_MS) expired += 1;
+    if (expired) trail.splice(0, expired);
+    if (!trail.length) return null;
+    requestPadCursor();
+    if (trail.length < 2) return null;
+
+    const g = padCursorCtx;
+    const region = padRegion();
+    const points = trail.map((p) => padPoint(p.x, p.y, region));
+    let x1 = Infinity;
+    let y1 = Infinity;
+    let x2 = -Infinity;
+    let y2 = -Infinity;
+    for (const { px, py } of points) {
+      x1 = Math.min(x1, px);
+      y1 = Math.min(y1, py);
+      x2 = Math.max(x2, px);
+      y2 = Math.max(y2, py);
+    }
+    const color = padCursorColor(trail[trail.length - 1]);
+    const halo = padCursorHalo(color);
+    g.save();
+    g.lineCap = "butt";
+    g.lineJoin = "round";
+    for (let i = 1; i < points.length; i += 1) {
+      /* A pen that left and came back somewhere else starts a new path. */
+      if (trail[i].start) continue;
+      const fade = clamp(1 - (now - trail[i].t) / PAD_TRAIL_MS, 0, 1);
+      const a = points[i - 1];
+      const b = points[i];
+      const c = points[i + 1] && !trail[i + 1].start ? points[i + 1] : null;
+      g.beginPath();
+      if (i === 1 || trail[i - 1].start) g.moveTo(a.px, a.py);
+      else g.moveTo((a.px + b.px) / 2, (a.py + b.py) / 2);
+      if (c) g.quadraticCurveTo(b.px, b.py, (b.px + c.px) / 2, (b.py + c.py) / 2);
+      else g.lineTo(b.px, b.py);
+      g.strokeStyle = halo;
+      g.globalAlpha = 0.5 * fade;
+      g.lineWidth = 4.5;
+      g.stroke();
+      g.strokeStyle = color;
+      g.globalAlpha = 0.75 * fade;
+      g.lineWidth = 1 + 1.4 * fade;
+      g.stroke();
+    }
+    g.restore();
+    const x = Math.floor(x1 - 5);
+    const y = Math.floor(y1 - 5);
+    return { x, y, w: Math.ceil(x2 + 5) - x, h: Math.ceil(y2 + 5) - y };
+  }
+
+  function growPadTrail(msg, cursor) {
+    const pts = Array.isArray(msg.pts) && msg.pts.length >= 2 ? msg.pts : [cursor.x, cursor.y];
+    const now = performance.now();
+    const last = pad.trail[pad.trail.length - 1];
+    let start = !last || now - last.t > 300 || pad.cursor?.mode !== "hover";
+    for (let i = 0; i + 1 < pts.length; i += 2) {
+      const x = Number(pts[i]);
+      const y = Number(pts[i + 1]);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+      pad.trail.push({
+        x: clamp(x, 0, 1), y: clamp(y, 0, 1), t: now, start,
+        tool: cursor.tool, stroke: cursor.stroke,
+      });
+      start = false;
+    }
+    if (pad.trail.length > PAD_TRAIL_MAX) pad.trail.splice(0, pad.trail.length - PAD_TRAIL_MAX);
   }
 
   /* The tip of a running gesture doubles as the mark's position, so the
@@ -7383,6 +7473,7 @@ export function mountCanvas(opts = {}) {
        mode switch may have dropped the cursor before the layer was cleared. */
     clearTimeout(padCursorTimer);
     pad.cursor = null;
+    pad.trail.length = 0;
     if (redraw) drawPadCursor();
   }
 
@@ -7392,7 +7483,12 @@ export function mountCanvas(opts = {}) {
       return false;
     }
     if (!msg || msg.visible === false) {
-      if (!pad.gesture) clearPadCursor();
+      if (!pad.gesture) {
+        /* The mark goes, the last of the path fades out by itself. */
+        clearTimeout(padCursorTimer);
+        pad.cursor = null;
+        requestPadCursor();
+      }
       return true;
     }
     const x = Number(msg.x);
@@ -7407,7 +7503,7 @@ export function mountCanvas(opts = {}) {
       : state.style.stroke;
     /* A hover sample that was overtaken by the pen touching down. */
     if (pad.gesture) return true;
-    pad.cursor = {
+    const next = {
       x: clamp(x, 0, 1),
       y: clamp(y, 0, 1),
       tool,
@@ -7415,6 +7511,8 @@ export function mountCanvas(opts = {}) {
       width: clamp(Number(msg.width) || 2, 1, 48),
       mode: msg.mode === "rest" ? "rest" : "hover",
     };
+    if (next.mode === "hover") growPadTrail(msg, next);
+    pad.cursor = next;
     requestPadCursor();
     /* In case the tablet went to sleep without saying the pen left. */
     expirePadCursor(8000);
