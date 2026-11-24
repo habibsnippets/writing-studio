@@ -68,7 +68,7 @@ export const INDEXED_TOOLS = new Set(["pen", "highlight", "eraser", "laser"]);
      move   { id, i, pts }     i = index of the first point in this message
      aim    { id, q, pts }     newest-only tools; q increases
      end    { id, n }          n = number of points in the whole gesture
-     other  { e, ... }         undo, redo, clear, text, cancel
+     other  { e, ... }         undo, redo, text, cancel
 
    `prev` is the gesture before this one, so a fast begin cannot skip over
    a stroke whose own begin is still on its way.

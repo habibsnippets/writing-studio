@@ -7868,25 +7868,6 @@ export function mountCanvas(opts = {}) {
     return true;
   }
 
-  function padClear() {
-    finishPadGesture();
-    clearPadCursor();
-    if (state.editingId) commitText();
-    if (!state.elements.length) return false;
-    state.elements = [];
-    state.selected.clear();
-    state.draft = null;
-    state.action = null;
-    state.pending = null;
-    clearLaser();
-    commitHistory();
-    updateCount();
-    updateUI();
-    render();
-    scheduleSave();
-    return true;
-  }
-
   /* The palette the pad starts from: resolved for the current theme so a
      light-ink studio does not hand the tablet an invisible black. */
   function padWelcome() {
@@ -7908,7 +7889,6 @@ export function mountCanvas(opts = {}) {
     cancel: padCancel,
     finish: finishPadGesture,
     text: padText,
-    clear: padClear,
     undo: () => { finishPadGesture(); undo(); },
     redo: () => { finishPadGesture(); redo(); },
     welcome: padWelcome,

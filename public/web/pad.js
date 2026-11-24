@@ -9,7 +9,7 @@
    shapes, connectors and text.
    ============================================================ */
 
-import { createGestureSender, openFastChannel } from "./pad-wire.js?v=20261124h";
+import { createGestureSender, openFastChannel } from "./pad-wire.js?v=20261124i";
 
 const PEER_PREFIX = "wstudio-pad-";
 const PEER_OPTIONS = {
@@ -1615,15 +1615,16 @@ redoBtn.addEventListener("click", () => {
 });
 
 $("padClear").addEventListener("click", () => {
-  if (!window.confirm("Clear the studio canvas and this pad?")) return;
+  /* Wipes the pad's own page only. The studio keeps every stroke, including
+     one still being written, so there is nothing to confirm. */
+  finishCurrent();
   strokes.length = 0;
   undone.length = 0;
   laser.points = [];
   laser.active = false;
-  current = null;
   scheduleRender();
   renderLaser();
-  gestures.command({ t: "clear" });
+  flashHint("Pad cleared — your drawing is still on the studio canvas");
   updateUndoUI();
 });
 

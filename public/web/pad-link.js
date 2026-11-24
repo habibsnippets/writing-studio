@@ -14,7 +14,7 @@
    ============================================================ */
 
 import { currentTheme } from "../theme-colors.js";
-import { createGestureReceiver, openFastChannel } from "./pad-wire.js?v=20261124h";
+import { createGestureReceiver, openFastChannel } from "./pad-wire.js?v=20261124i";
 
 const PEER_PREFIX = "wstudio-pad-";
 const PEER_OPTIONS = {
@@ -257,7 +257,6 @@ export function initPadLink({ canvasApi, surface, notify }) {
         case "text": canvasApi.pad.text(message); break;
         case "undo": canvasApi.pad.undo(); break;
         case "redo": canvasApi.pad.redo(); break;
-        case "clear": canvasApi.pad.clear(); break;
         case "cancel": canvasApi.pad.cancel(message); break;
         default: break;
       }
