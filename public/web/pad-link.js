@@ -119,7 +119,7 @@ export function initPadLink({ canvasApi, surface, notify }) {
       <button class="pad-link-close" type="button" data-pad-close aria-label="Close">${SVG_CLOSE}</button>
       <div class="pad-link-eyebrow"><span class="pad-link-badge">${SVG_TABLET} Pad Link</span></div>
       <h2 id="padLinkTitle">Turn your tablet into a writing pad</h2>
-      <p class="pad-link-lede">Scan the code with your tablet's camera. Draw with any tool on the pad and it appears here, stroke for stroke — colour, width and all.</p>
+      <p class="pad-link-lede">Scan the code with your tablet's camera, then draw with any tool — strokes appear here with the same colour and width. Use a stylus: finger and palm touches are ignored, and a cursor shows where the pen will land.</p>
 
       <div class="pad-link-grid">
         <div class="pad-link-qr-side">
@@ -144,7 +144,7 @@ export function initPadLink({ canvasApi, surface, notify }) {
       <ol class="pad-link-steps">
         <li><span>1</span><b>Scan</b> the code with your tablet or phone.</li>
         <li><span>2</span><b>Draw</b> on the pad with any tool in the dock.</li>
-        <li><span>3</span><b>Watch</b> the studio canvas appear beneath your pen.</li>
+        <li><span>3</span><b>Watch</b> the studio canvas and cursor follow your pen.</li>
       </ol>
 
       <p class="pad-link-local-note" id="padLinkLocalNote" hidden>
@@ -275,6 +275,9 @@ export function initPadLink({ canvasApi, surface, notify }) {
       case "clear":
         canvasApi.pad.clear();
         break;
+      case "cursor":
+        canvasApi.pad.cursor(message);
+        break;
       case "ping":
         send({ t: "pong" });
         break;
@@ -301,6 +304,7 @@ export function initPadLink({ canvasApi, surface, notify }) {
       session.conn = null;
       canvasApi.pad.finish({ commit: true });
       canvasApi.pad.setAspect(null);
+      canvasApi.pad.clearCursor();
       setStatus("reconnecting");
     });
     conn.on("error", () => {
@@ -308,6 +312,7 @@ export function initPadLink({ canvasApi, surface, notify }) {
       session.conn = null;
       canvasApi.pad.finish({ commit: true });
       canvasApi.pad.setAspect(null);
+      canvasApi.pad.clearCursor();
       setStatus("reconnecting");
     });
   }
@@ -366,6 +371,7 @@ export function initPadLink({ canvasApi, surface, notify }) {
     session.attempts = 0;
     canvasApi.pad.finish({ commit: true });
     canvasApi.pad.setAspect(null);
+    canvasApi.pad.clearCursor();
     setStatus("closed", message);
   }
 
@@ -424,6 +430,7 @@ export function initPadLink({ canvasApi, surface, notify }) {
     const next = !canvasApi.pad.isOpen();
     if (next !== paused) {
       paused = next;
+      if (next) canvasApi.pad.clearCursor();
       send({ t: "pause", paused: next });
     }
   }, 1200);

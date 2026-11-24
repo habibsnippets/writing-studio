@@ -827,6 +827,10 @@ export function mountCanvas(opts = {}) {
      so only a few moving paths repaint on each animation frame. */
   const flowCanvas = $("drawFlow");
   const flowCtx = flowCanvas ? flowCanvas.getContext("2d") : null;
+  /* The paired tablet's pointer lives here too: moving it should never
+     repaint the diagram underneath. */
+  const padCursorCanvas = $("drawPadCursor");
+  const padCursorCtx = padCursorCanvas ? padCursorCanvas.getContext("2d") : null;
 
   /* Where the style panel was left, and whether it is folded down to its
      header. Kept per browser alongside the toolbar preference. */
@@ -2451,8 +2455,15 @@ export function mountCanvas(opts = {}) {
       }
       state.flow.dpr = dpr;
     }
+    if (padCursorCanvas) {
+      if (padCursorCanvas.width !== pw || padCursorCanvas.height !== ph) {
+        padCursorCanvas.width = pw;
+        padCursorCanvas.height = ph;
+      }
+    }
     state.dpr = dpr;
     render();
+    drawPadCursor();
 
     if (el.aiExplainCard && !el.aiExplainCard.hidden) {
       if (aiCardUserMoved) {
@@ -6963,7 +6974,7 @@ export function mountCanvas(opts = {}) {
   const PAD_DRAW_TOOLS = new Set([
     "pen", "highlight", "rect", "diamond", "ellipse", "line", "arrow",
   ]);
-  const pad = { gesture: null, aspect: null };
+  const pad = { gesture: null, aspect: null, cursor: null };
 
   /* The tablet's surface is fitted into the visible canvas at its own aspect
      ratio, so a circle drawn on the pad is a circle on the screen even when
@@ -6992,6 +7003,7 @@ export function mountCanvas(opts = {}) {
     const aspect = Number(value);
     pad.aspect = Number.isFinite(aspect) && aspect > 0 ? aspect : null;
     if (state.isOpen) render();
+    drawPadCursor();
   }
 
   function drawPadRegion() {
@@ -7003,6 +7015,164 @@ export function mountCanvas(opts = {}) {
     ctx.lineWidth = 1;
     ctx.strokeRect(r.x + 0.5, r.y + 0.5, Math.max(0, r.w - 1), Math.max(0, r.h - 1));
     ctx.restore();
+  }
+
+  const PAD_CURSOR_LABELS = {
+    select: "SELECT", hand: "PAN", pen: "PEN", highlight: "HIGHLIGHT",
+    eraser: "ERASE", laser: "LASER", text: "TEXT", rect: "RECTANGLE",
+    diamond: "DIAMOND", ellipse: "ELLIPSE", line: "LINE", arrow: "ARROW",
+  };
+
+  function padCursorColor(cursor) {
+    if (cursor.tool === "eraser") return isDarkTheme() ? "#ffb066" : "#c2410c";
+    if (cursor.tool === "laser") return "#ff4b3e";
+    if (cursor.tool === "select") return isDarkTheme() ? "#91c9ff" : "#0b62c4";
+    if (cursor.tool === "hand") return isDarkTheme() ? "#7ce3c6" : "#0b8a6a";
+    return cursor.stroke;
+  }
+
+  /* Pick a halo that contrasts with the ink, so a white pen is visible on
+     paper and a black pen is visible on a dark canvas. */
+  function padCursorHalo(hex) {
+    let value = String(hex).replace("#", "");
+    if (value.length === 3) value = value.split("").map((c) => c + c).join("");
+    if (!/^[0-9a-f]{6}/i.test(value)) return "rgba(255, 253, 247, 0.9)";
+    const n = parseInt(value.slice(0, 6), 16);
+    const r = (n >> 16) & 255;
+    const g = (n >> 8) & 255;
+    const b = n & 255;
+    const luminance = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    return luminance > 0.6 ? "rgba(16, 15, 13, 0.62)" : "rgba(255, 253, 247, 0.9)";
+  }
+
+  function drawPadCursor() {
+    if (!padCursorCtx || !padCursorCanvas) return;
+    const dpr = state.dpr || 1;
+    const w = padCursorCanvas.width / dpr;
+    const h = padCursorCanvas.height / dpr;
+    padCursorCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    padCursorCtx.clearRect(0, 0, w, h);
+
+    const cursor = pad.cursor;
+    if (!cursor || !state.isOpen || state.exportMode) return;
+
+    const at = padPoint(cursor.x, cursor.y);
+    const zoom = state.view.zoom || 1;
+    const color = padCursorColor(cursor);
+    const halo = padCursorHalo(color);
+    const radius = cursor.tool === "eraser"
+      ? 14
+      : cursor.tool === "select" || cursor.tool === "hand"
+        ? 6
+        : clamp(cursor.width * zoom / 2, 5, 22);
+    const px = at.px;
+    const py = at.py;
+
+    padCursorCtx.save();
+    padCursorCtx.lineCap = "round";
+    padCursorCtx.lineJoin = "round";
+
+    /* Four ticks make the exact point readable without a heavy crosshair. */
+    const strokeTicks = (style, width) => {
+      padCursorCtx.strokeStyle = style;
+      padCursorCtx.lineWidth = width;
+      for (const [dx, dy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        padCursorCtx.beginPath();
+        padCursorCtx.moveTo(px + dx * (radius + 4), py + dy * (radius + 4));
+        padCursorCtx.lineTo(px + dx * (radius + 9), py + dy * (radius + 9));
+        padCursorCtx.stroke();
+      }
+    };
+    strokeTicks(halo, 3.6);
+    strokeTicks(color, 1.4);
+
+    padCursorCtx.setLineDash(cursor.tool === "eraser" ? [3, 3] : []);
+    padCursorCtx.beginPath();
+    padCursorCtx.arc(px, py, radius, 0, Math.PI * 2);
+    padCursorCtx.strokeStyle = halo;
+    padCursorCtx.lineWidth = 4.6;
+    padCursorCtx.stroke();
+    padCursorCtx.strokeStyle = color;
+    padCursorCtx.lineWidth = 1.5;
+    padCursorCtx.stroke();
+
+    padCursorCtx.setLineDash([]);
+    padCursorCtx.beginPath();
+    padCursorCtx.arc(px, py, Math.min(2.4, Math.max(1.4, radius / 4)), 0, Math.PI * 2);
+    padCursorCtx.fillStyle = halo;
+    padCursorCtx.fill();
+    padCursorCtx.beginPath();
+    padCursorCtx.arc(px, py, 1.4, 0, Math.PI * 2);
+    padCursorCtx.fillStyle = color;
+    padCursorCtx.fill();
+
+    const label = PAD_CURSOR_LABELS[cursor.tool] || "";
+    if (label) {
+      padCursorCtx.font = '600 9px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const textWidth = padCursorCtx.measureText(label).width;
+      const boxWidth = textWidth + 10;
+      const boxHeight = 16;
+      let bx = px + radius + 10;
+      let by = py + radius + 8;
+      if (bx + boxWidth > w - 4) bx = px - radius - 10 - boxWidth;
+      if (by + boxHeight > h - 4) by = py - radius - 8 - boxHeight;
+      bx = clamp(bx, 4, Math.max(4, w - boxWidth - 4));
+      by = clamp(by, 4, Math.max(4, h - boxHeight - 4));
+      padCursorCtx.beginPath();
+      if (typeof padCursorCtx.roundRect === "function") {
+        padCursorCtx.roundRect(bx, by, boxWidth, boxHeight, 5);
+      } else {
+        padCursorCtx.rect(bx, by, boxWidth, boxHeight);
+      }
+      padCursorCtx.fillStyle = isDarkTheme() ? "rgba(22, 21, 18, 0.84)" : "rgba(255, 253, 247, 0.92)";
+      padCursorCtx.fill();
+      padCursorCtx.lineWidth = 1;
+      padCursorCtx.strokeStyle = isDarkTheme() ? "rgba(255, 255, 255, 0.16)" : "rgba(30, 24, 16, 0.13)";
+      padCursorCtx.stroke();
+      padCursorCtx.fillStyle = isDarkTheme() ? "#f6f0e4" : "#1e1e1e";
+      padCursorCtx.textAlign = "left";
+      padCursorCtx.textBaseline = "middle";
+      padCursorCtx.fillText(label, bx + 5, by + boxHeight / 2 + 0.5);
+    }
+
+    padCursorCtx.restore();
+  }
+
+  function clearPadCursor({ redraw = true } = {}) {
+    /* Always repaint the overlay, even when the cursor is already null: a
+       mode switch may have dropped the cursor before the layer was cleared. */
+    pad.cursor = null;
+    if (redraw) drawPadCursor();
+  }
+
+  function padCursor(msg) {
+    if (!state.isOpen || state.exportMode) {
+      clearPadCursor();
+      return false;
+    }
+    if (!msg || msg.visible === false) {
+      clearPadCursor();
+      return true;
+    }
+    const x = Number(msg.x);
+    const y = Number(msg.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      clearPadCursor();
+      return false;
+    }
+    const tool = PAD_TOOLS.has(msg.tool) ? msg.tool : "pen";
+    const stroke = typeof msg.stroke === "string" && /^#[0-9a-f]{3,8}$/i.test(msg.stroke)
+      ? msg.stroke
+      : state.style.stroke;
+    pad.cursor = {
+      x: clamp(x, 0, 1),
+      y: clamp(y, 0, 1),
+      tool,
+      stroke,
+      width: clamp(Number(msg.width) || 2, 1, 48),
+    };
+    drawPadCursor();
+    return true;
   }
 
   /* The pad only ever gets paint values the canvas already understands;
@@ -7274,11 +7444,13 @@ export function mountCanvas(opts = {}) {
     updateUI();
     render();
     scheduleSave();
+    clearPadCursor();
     return true;
   }
 
   function padClear() {
     finishPadGesture();
+    clearPadCursor();
     if (state.editingId) commitText();
     if (!state.elements.length) return false;
     state.elements = [];
@@ -7320,6 +7492,8 @@ export function mountCanvas(opts = {}) {
     redo: () => { finishPadGesture(); redo(); },
     welcome: padWelcome,
     setAspect: setPadAspect,
+    cursor: padCursor,
+    clearCursor: clearPadCursor,
     isOpen: () => state.isOpen,
   };
 
@@ -7343,6 +7517,7 @@ export function mountCanvas(opts = {}) {
 
   function close() {
     finishPadGesture({ commit: true });
+    clearPadCursor();
     if (state.editingId) commitText();
     closePdfPanel({ focus: false });
     clearLaser();

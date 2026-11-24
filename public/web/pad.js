@@ -96,8 +96,7 @@ const state = {
   width: 2,
   paused: false,
   colorTouched: false,
-  penOnly: "auto",
-  penSeen: false,
+  penOnly: "on",
   code: null,
   connected: false,
   dpr: 1,
@@ -112,8 +111,18 @@ let activeGesture = null;
 let seq = 0;
 let renderRaf = 0;
 let hintTimer = 0;
+let fingerHintAt = 0;
 
+const touchIds = new Set();
 const laser = { points: [], pressed: false, active: false };
+
+/* The studio draws a cursor at this position, so the writer can aim at the
+   big screen instead of guessing from the pen tip on the glass. */
+let cursorTimer = 0;
+let cursorLastSent = 0;
+let cursorPending = null;
+let cursorHideTimer = 0;
+let lastCursorPoint = null;
 
 /* --- local preview canvas ----------------------------------- */
 
@@ -140,6 +149,7 @@ function sizeCanvas(target, targetCtx) {
 }
 
 function resize() {
+  if (lastCursorPoint) hideCursor();
   state.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   sizeCanvas(canvas, ctx);
   sizeCanvas(laserCanvas, laserCtx);
@@ -470,11 +480,12 @@ function setConnection(kind, text) {
   codeChip.hidden = !state.code;
   codeChip.textContent = state.code || "";
   state.connected = kind === "connected";
+  if (!state.connected) resetCursor();
   updateRemoteHint();
   updateUndoUI();
 }
 
-function send(message, { immediate = false } = {}) {
+function send(message, { immediate = false, volatile = false } = {}) {
   if (!message) return;
   if (immediate) {
     if (conn?.open) {
@@ -488,7 +499,9 @@ function send(message, { immediate = false } = {}) {
       return;
     } catch {}
   }
-  if (outbox.length < 900) outbox.push(message);
+  /* Cursor updates go stale immediately; replaying a trail of old pointers
+     after a reconnect would only make the studio jump around. */
+  if (!volatile && outbox.length < 900) outbox.push(message);
 }
 
 function flushOutbox() {
@@ -723,6 +736,7 @@ function updateRemoteHint() {
 
 function setPaused(paused) {
   state.paused = paused;
+  if (paused) resetCursor();
   updateRemoteHint();
 }
 
@@ -754,6 +768,7 @@ function setTool(tool) {
   updateRemoteHint();
   showHint(tool);
   closePalette();
+  if (lastCursorPoint && state.connected && !state.paused) queueCursor(lastCursorPoint);
 }
 
 document.querySelectorAll(".pad-tool").forEach((button) => {
@@ -779,36 +794,175 @@ $("padPaletteClose").addEventListener("click", closePalette);
 function loadPenPref() {
   try {
     const value = localStorage.getItem("writing-studio:pad:pen-only");
-    if (value === "on" || value === "off" || value === "auto") state.penOnly = value;
+    /* "auto" was the old default and let the first finger draw. Treat it as
+       pen-only so existing pads get the safe behaviour after this update. */
+    if (value === "auto") state.penOnly = "on";
+    else if (value === "on" || value === "off") state.penOnly = value;
   } catch {}
 }
 
 function paintPenOnly() {
-  penOnlyText.textContent = `Pen only: ${state.penOnly}`;
+  const on = state.penOnly === "on";
+  penOnlyText.textContent = `Pen only: ${on ? "on" : "off"}`;
+  penOnlyBtn.classList.toggle("is-on", on);
+  penOnlyBtn.setAttribute("aria-pressed", String(on));
+  penOnlyBtn.title = on
+    ? "Fingers and palms are ignored. Tap to draw with a finger instead."
+    : "Finger drawing is on. Palms are still ignored. Tap to require a stylus.";
+}
+
+function noteFingerRejected() {
+  const now = performance.now();
+  if (fingerHintAt && now - fingerHintAt < 3500) return;
+  fingerHintAt = now;
+  toolHint.textContent = state.penOnly === "on"
+    ? "Finger input ignored — write with a stylus, or tap Pen only to turn it off"
+    : "Palm input ignored — keep your hand off the glass";
+  toolHint.classList.remove("is-hidden");
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => toolHint.classList.add("is-hidden"), 4200);
 }
 
 penOnlyBtn.addEventListener("click", () => {
-  state.penOnly = state.penOnly === "auto" ? "on" : state.penOnly === "on" ? "off" : "auto";
+  state.penOnly = state.penOnly === "on" ? "off" : "on";
   paintPenOnly();
   try { localStorage.setItem("writing-studio:pad:pen-only", state.penOnly); } catch {}
+  toolHint.textContent = state.penOnly === "on"
+    ? "Pen only is on — fingers and palms will not write"
+    : "Finger drawing is on — palms are still ignored";
+  toolHint.classList.remove("is-hidden");
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => toolHint.classList.add("is-hidden"), 3200);
 });
 
+/* Contact geometry is reported in CSS pixels. A fingertip is usually under
+   20px across; a resting palm is much wider. */
+function isPalm(event) {
+  if (event.pointerType !== "touch") return false;
+  const width = Number(event.width) || 0;
+  const height = Number(event.height) || 0;
+  return Math.max(width, height) >= 34;
+}
+
 function acceptsPointer(event) {
-  if (event.pointerType === "pen") state.penSeen = true;
-  if (state.penOnly === "on") return event.pointerType === "pen";
-  if (state.penOnly === "auto") return !state.penSeen || event.pointerType === "pen";
+  if (event.pointerType === "pen" || event.pointerType === "mouse") return true;
+  if (event.pointerType !== "touch") return false;
+  if (state.penOnly === "on") return false;
+  if (isPalm(event)) return false;
+  /* A second finger means a gesture (usually a pinch), not another stroke. */
+  for (const id of touchIds) {
+    if (id !== event.pointerId) return false;
+  }
   return true;
+}
+
+/* --- cursor on the studio -----------------------------------
+
+   The pad shows only ink under the pen, which is hidden by the hand. The
+   studio draws this little ring instead, so it is obvious where the next
+   mark will land. Cursor updates are deliberately lossy: they never enter
+   the offline outbox. */
+
+function flushCursor() {
+  cursorTimer = 0;
+  const point = cursorPending;
+  cursorPending = null;
+  if (!point || !state.connected || state.paused) return;
+  cursorLastSent = performance.now();
+  send({
+    t: "cursor",
+    x: point[0],
+    y: point[1],
+    tool: state.tool,
+    stroke: state.color,
+    width: state.width,
+    visible: true,
+  }, { volatile: true });
+}
+
+function queueCursor(point) {
+  if (!state.connected || state.paused || !point) return;
+  clearTimeout(cursorHideTimer);
+  cursorHideTimer = 0;
+  lastCursorPoint = point;
+  cursorPending = point;
+  if (cursorTimer) return;
+  cursorTimer = setTimeout(flushCursor, Math.max(0, 40 - (performance.now() - cursorLastSent)));
+}
+
+function hideCursor() {
+  const hadCursor = !!lastCursorPoint || !!cursorPending;
+  clearTimeout(cursorHideTimer);
+  cursorHideTimer = 0;
+  clearTimeout(cursorTimer);
+  cursorTimer = 0;
+  cursorPending = null;
+  lastCursorPoint = null;
+  if (hadCursor && state.connected && !state.paused) {
+    send({ t: "cursor", visible: false }, { volatile: true });
+  }
+}
+
+function scheduleCursorHide(delay = 1700) {
+  clearTimeout(cursorHideTimer);
+  cursorHideTimer = setTimeout(hideCursor, delay);
+}
+
+function resetCursor() {
+  clearTimeout(cursorHideTimer);
+  cursorHideTimer = 0;
+  clearTimeout(cursorTimer);
+  cursorTimer = 0;
+  cursorPending = null;
+  lastCursorPoint = null;
 }
 
 /* --- pointer input ------------------------------------------ */
 
+function isAppleWebKit() {
+  return /iP(hone|ad|od)/.test(navigator.platform || "")
+    || navigator.vendor === "Apple Computer, Inc.";
+}
+
+function layoutPoint(event) {
+  const viewport = window.visualViewport;
+  if (!viewport || viewport.scale === 1) {
+    return { x: event.clientX, y: event.clientY };
+  }
+  /* Pinch zoom moves a visual viewport over the fixed layout.
+     - WebKit reports both client coordinates and element rects in the
+       zoomed visual space, so undo the scale and add the pan offset.
+     - Chrome reports client coordinates shifted by the visual offset while
+       the canvas rect stays in layout space, so subtract that offset. */
+  const scale = viewport.scale || 1;
+  if (isAppleWebKit()) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: viewport.offsetLeft + (event.clientX - rect.left) / scale,
+      y: viewport.offsetTop + (event.clientY - rect.top) / scale,
+    };
+  }
+  return {
+    x: event.clientX - (viewport.offsetLeft || 0),
+    y: event.clientY - (viewport.offsetTop || 0),
+  };
+}
+
 function norm(event) {
   const rect = canvas.getBoundingClientRect();
   const area = drawArea();
+  const point = layoutPoint(event);
   return [
-    Math.max(0, Math.min(1, (event.clientX - rect.left) / Math.max(1, rect.width))),
-    Math.max(0, Math.min(1, (event.clientY - rect.top) / area.height)),
+    Math.max(0, Math.min(1, (point.x - rect.left) / Math.max(1, rect.width))),
+    Math.max(0, Math.min(1, (point.y - rect.top) / area.height)),
   ];
+}
+
+function insideDrawArea(event) {
+  const rect = canvas.getBoundingClientRect();
+  const point = layoutPoint(event);
+  return point.x >= rect.left && point.x <= rect.left + rect.width
+    && point.y >= rect.top && point.y <= rect.top + drawArea().height;
 }
 
 function stylePayload() {
@@ -830,7 +984,12 @@ function beginGesture(event) {
 
   const point = norm(event);
   pointerId = event.pointerId;
-  try { canvas.setPointerCapture(event.pointerId); } catch {}
+  /* Touch pointers are left uncaptured so a second finger can start a pinch
+     and the browser can take the gesture over from a finger stroke. */
+  if (event.pointerType !== "touch") {
+    try { canvas.setPointerCapture(event.pointerId); } catch {}
+  }
+  queueCursor(point);
   toolHint.classList.add("is-hidden");
   closePalette();
 
@@ -841,6 +1000,7 @@ function beginGesture(event) {
     state.textPoint = point;
     openTextSheet();
     endPointer();
+    scheduleCursorHide(2500);
     return;
   }
 
@@ -889,6 +1049,7 @@ function moveGesture(event) {
   const points = batch.map((item) => norm(item));
   const last = points[points.length - 1];
   if (!last) return;
+  queueCursor(last);
   const tool = activeGesture.tool;
 
   if (tool === "laser") {
@@ -922,6 +1083,7 @@ function moveGesture(event) {
 
 function endGesture(event) {
   if (pointerId !== event.pointerId) return;
+  if (event.type !== "pointercancel") queueCursor(norm(event));
   const tool = activeGesture?.tool || state.tool;
   const id = activeGesture?.id ?? seq;
 
@@ -963,21 +1125,46 @@ function endPointer() {
 }
 
 canvas.addEventListener("pointerdown", (event) => {
-  event.preventDefault();
+  if (event.pointerType === "touch") {
+    touchIds.add(event.pointerId);
+    if (!state.paused && (state.penOnly === "on" || isPalm(event))) noteFingerRejected();
+  }
   beginGesture(event);
 });
 canvas.addEventListener("pointermove", (event) => {
-  event.preventDefault();
-  if (pointerId === null) return;
+  if (pointerId === null) {
+    /* Apple Pencil hover (and a mouse while testing) paints the cursor on
+       the studio before the tip touches down. */
+    if (!state.paused && textSheet.hidden
+      && event.buttons === 0
+      && (event.pointerType === "pen" || event.pointerType === "mouse")) {
+      if (insideDrawArea(event)) {
+        queueCursor(norm(event));
+        scheduleCursorHide(2200);
+      } else if (lastCursorPoint) {
+        hideCursor();
+      }
+    }
+    return;
+  }
   moveGesture(event);
 });
 canvas.addEventListener("pointerup", (event) => {
-  event.preventDefault();
+  const active = pointerId === event.pointerId;
   endGesture(event);
+  if (event.pointerType === "touch") touchIds.delete(event.pointerId);
+  if (!active) return;
+  if (event.pointerType === "touch") hideCursor();
+  else scheduleCursorHide();
 });
 canvas.addEventListener("pointercancel", (event) => {
-  event.preventDefault();
+  const active = pointerId === event.pointerId;
   endGesture(event);
+  if (event.pointerType === "touch") touchIds.delete(event.pointerId);
+  if (active) hideCursor();
+});
+canvas.addEventListener("pointerleave", () => {
+  if (pointerId === null) hideCursor();
 });
 /* --- undo / redo / clear ------------------------------------ */
 
@@ -1107,12 +1294,9 @@ $("padConnectBtn").addEventListener("click", () => {
 window.addEventListener("resize", resize);
 if (window.visualViewport) window.visualViewport.addEventListener("resize", resize);
 
-/* Stop iOS from zooming or bouncing while a pen is on the page. */
-["gesturestart", "gesturechange", "gestureend"].forEach((name) => {
-  document.addEventListener(name, (event) => event.preventDefault(), { passive: false });
-});
-surface.addEventListener("touchmove", (event) => event.preventDefault(), { passive: false });
-
+/* Fingers are reserved for gestures. Pinch-zoom is allowed so the pad can
+   be resized without leaving ink behind; the canvas itself only accepts a
+   stylus unless Pen only is switched off. */
 applyTheme(initialTheme);
 loadPenPref();
 paintPenOnly();

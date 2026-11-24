@@ -105,7 +105,8 @@ svg {
     radial-gradient(var(--dot) 1.05px, transparent 1.15px);
   background-size: 100% 100%, 22px 22px;
   background-position: 0 0, 0 0;
-  touch-action: none;
+  /* Fingers pan and pinch-zoom the pad; only the stylus writes. */
+  touch-action: manipulation;
 }
 
 .pad-surface::after {
@@ -123,7 +124,7 @@ svg {
   width: 100%;
   height: 100%;
   display: block;
-  touch-action: none;
+  touch-action: manipulation;
 }
 
 #padCanvas { z-index: 1; }
@@ -261,6 +262,12 @@ svg {
 
 .pad-top-btn:hover { background: var(--panel-hi); border-color: var(--line-hi); color: var(--fg); }
 .pad-top-btn svg { width: 14px; height: 14px; }
+.pad-top-btn.is-on {
+  border-color: color-mix(in srgb, var(--ok) 42%, var(--line));
+  background: color-mix(in srgb, var(--ok) 9%, var(--panel));
+  color: var(--fg);
+}
+.pad-top-btn.is-on svg { color: var(--ok); }
 
 .pad-icon-btn {
   display: inline-flex;
