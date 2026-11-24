@@ -49,13 +49,25 @@ const TOOL_HINTS = {
 const SHAPE_TOOLS = new Set(["rect", "diamond", "ellipse"]);
 const FREEHAND_TOOLS = new Set(["pen", "highlight"]);
 const LINEAR_TOOLS = new Set(["line", "arrow"]);
+/* These gestures have no ink trail of their own, so the cursor stays up
+   while they are active. Drawing tools hide it: the growing stroke already
+   marks the pen position, and repainting a cursor at the same rate competes
+   with that stroke for frame time. */
+const CURSOR_TOOLS = new Set(["eraser", "select", "hand", "text"]);
 const CODE_RE = /^[A-Z0-9]{6}$/;
 
 const $ = (id) => document.getElementById(id);
 
 const surface = $("padSurface");
+const dock = $("padDock");
 const canvas = $("padCanvas");
 const ctx = canvas.getContext("2d");
+/* Finished ink is kept on an offscreen layer. During a stroke only the
+   in-progress stroke is repainted, so writing stays cheap even after many
+   marks have accumulated. */
+const inkCanvas = document.createElement("canvas");
+const inkCtx = inkCanvas.getContext("2d");
+let baseValid = false;
 const laserCanvas = $("padLaser");
 const laserCtx = laserCanvas.getContext("2d");
 const gate = $("padGate");
@@ -113,6 +125,12 @@ let renderRaf = 0;
 let hintTimer = 0;
 let fingerHintAt = 0;
 
+/* Pen samples are collected and sent at most once per animation frame.
+   Sending every raw pointer event flooded the data channel and made the
+   remote stroke trail behind the pen. */
+let pendingMove = null;
+let moveRaf = 0;
+
 const touchIds = new Set();
 const laser = { points: [], pressed: false, active: false };
 
@@ -130,11 +148,15 @@ let lastCursorPoint = null;
    ends just above it. Mapping that reachable area to the studio canvas means
    the last row of the diagram is not hidden beneath the pad toolbar. */
 function drawArea() {
-  const dock = $("padDock");
-  const dockTop = dock ? dock.getBoundingClientRect().top : surface.clientHeight;
+  /* offsetTop is layout geometry and stays stable under pinch zoom, unlike
+     getBoundingClientRect. This is called for every pen sample, so it also
+     avoids forcing a layout on the drawing hot path. */
+  const dockTop = dock ? dock.offsetTop : surface.clientHeight;
   return {
     width: Math.max(1, surface.clientWidth),
     height: Math.max(120, dockTop - 8),
+    left: canvas.offsetLeft,
+    top: canvas.offsetTop,
   };
 }
 
@@ -153,6 +175,12 @@ function resize() {
   state.dpr = Math.min(window.devicePixelRatio || 1, 2.5);
   sizeCanvas(canvas, ctx);
   sizeCanvas(laserCanvas, laserCtx);
+  if (inkCanvas.width !== canvas.width || inkCanvas.height !== canvas.height) {
+    inkCanvas.width = canvas.width;
+    inkCanvas.height = canvas.height;
+  }
+  inkCtx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+  baseValid = false;
   render();
   renderLaser();
   const area = drawArea();
@@ -167,8 +195,7 @@ function scheduleRender() {
   });
 }
 
-function traceShape(c, s) {
-  const area = drawArea();
+function traceShape(c, s, area = drawArea()) {
   const W = area.width;
   const H = area.height;
   const x = Math.min(s.start[0], s.end[0]) * W;
@@ -224,8 +251,7 @@ function drawArrowHead(c, x1, y1, x2, y2, size, color) {
   c.restore();
 }
 
-function drawStroke(c, s) {
-  const area = drawArea();
+function drawStroke(c, s, area = drawArea()) {
   const W = area.width;
   const H = area.height;
   const pts = s.points.map((p) => [p[0] * W, p[1] * H]);
@@ -280,7 +306,7 @@ function drawStroke(c, s) {
       c.stroke();
     }
   } else if (SHAPE_TOOLS.has(s.tool)) {
-    const bounds = traceShape(c, s);
+    const bounds = traceShape(c, s, area);
     if (s.fillStyle === "solid" && s.fill) {
       c.fillStyle = s.fill;
       c.fill();
@@ -289,7 +315,7 @@ function drawStroke(c, s) {
       c.lineWidth = s.width;
       c.stroke();
       paintHachure(c, bounds, s.fill || s.color);
-      traceShape(c, s);
+      traceShape(c, s, area);
     }
     c.strokeStyle = s.color;
     c.lineWidth = s.width;
@@ -327,9 +353,30 @@ function clearLayer(c, layer) {
 
 function render() {
   if (!ctx) return;
+  if (inkCanvas.width !== canvas.width || inkCanvas.height !== canvas.height) {
+    inkCanvas.width = canvas.width;
+    inkCanvas.height = canvas.height;
+    inkCtx.setTransform(state.dpr, 0, 0, state.dpr, 0, 0);
+    baseValid = false;
+  }
+  const area = drawArea();
   clearLayer(ctx, canvas);
-  for (const stroke of strokes) drawStroke(ctx, stroke);
-  if (current && !strokes.includes(current)) drawStroke(ctx, current);
+
+  if (!baseValid) {
+    clearLayer(inkCtx, inkCanvas);
+    for (const stroke of strokes) {
+      if (stroke !== current) drawStroke(inkCtx, stroke, area);
+    }
+    baseValid = true;
+  }
+
+  /* Blit the finished ink in device pixels; the current stroke is the only
+     thing that needs a fresh path on every frame. */
+  ctx.save();
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.drawImage(inkCanvas, 0, 0);
+  ctx.restore();
+  if (current) drawStroke(ctx, current, area);
 }
 
 /* --- laser trail -------------------------------------------- */
@@ -407,8 +454,7 @@ function distanceToSegment(px0, py0, x1, y1, x2, y2) {
   return Math.hypot(px0 - (x1 + t * dx), py0 - (y1 + t * dy));
 }
 
-function strokeHit(stroke, nx, ny) {
-  const area = drawArea();
+function strokeHit(stroke, nx, ny, area = drawArea()) {
   const W = area.width;
   const H = area.height;
   const x = nx * W;
@@ -443,14 +489,18 @@ function strokeHit(stroke, nx, ny) {
 }
 
 function eraseLocally(nx, ny) {
+  const area = drawArea();
   let changed = false;
   for (let i = strokes.length - 1; i >= 0; i -= 1) {
-    if (strokeHit(strokes[i], nx, ny)) {
+    if (strokeHit(strokes[i], nx, ny, area)) {
       strokes.splice(i, 1);
       changed = true;
     }
   }
-  if (changed) scheduleRender();
+  if (changed) {
+    baseValid = false;
+    scheduleRender();
+  }
 }
 
 /* --- pairing ------------------------------------------------ */
@@ -887,7 +937,7 @@ function queueCursor(point) {
   lastCursorPoint = point;
   cursorPending = point;
   if (cursorTimer) return;
-  cursorTimer = setTimeout(flushCursor, Math.max(0, 40 - (performance.now() - cursorLastSent)));
+  cursorTimer = setTimeout(flushCursor, Math.max(0, 16 - (performance.now() - cursorLastSent)));
 }
 
 function hideCursor() {
@@ -948,21 +998,50 @@ function layoutPoint(event) {
   };
 }
 
-function norm(event) {
-  const rect = canvas.getBoundingClientRect();
-  const area = drawArea();
-  const point = layoutPoint(event);
+function normPoint(point, area = drawArea()) {
+  /* Five decimals is sub-pixel even on a 4K studio, and keeps the JSON
+     flowing over WebRTC small. */
+  const round = (value) => Math.round(value * 100000) / 100000;
   return [
-    Math.max(0, Math.min(1, (point.x - rect.left) / Math.max(1, rect.width))),
-    Math.max(0, Math.min(1, (point.y - rect.top) / area.height)),
+    round(Math.max(0, Math.min(1, (point.x - area.left) / Math.max(1, area.width)))),
+    round(Math.max(0, Math.min(1, (point.y - area.top) / area.height))),
   ];
 }
 
-function insideDrawArea(event) {
-  const rect = canvas.getBoundingClientRect();
-  const point = layoutPoint(event);
-  return point.x >= rect.left && point.x <= rect.left + rect.width
-    && point.y >= rect.top && point.y <= rect.top + drawArea().height;
+function norm(event, area = drawArea()) {
+  return normPoint(layoutPoint(event), area);
+}
+
+function insidePoint(point, area = drawArea()) {
+  return point.x >= area.left && point.x <= area.left + area.width
+    && point.y >= area.top && point.y <= area.top + area.height;
+}
+
+/* Coalesce move samples into one message per animation frame, then flush
+   immediately before the matching end message so no ink is lost. */
+function queueMove(id, points) {
+  if (!id || !points?.length) return;
+  if (!pendingMove || pendingMove.id !== id) pendingMove = { id, pts: [] };
+  for (const point of points) pendingMove.pts.push(point);
+  if (!moveRaf) moveRaf = requestAnimationFrame(flushMove);
+}
+
+function flushMove() {
+  if (moveRaf) {
+    cancelAnimationFrame(moveRaf);
+    moveRaf = 0;
+  }
+  const pending = pendingMove;
+  pendingMove = null;
+  if (pending?.pts.length) send({ t: "move", id: pending.id, pts: pending.pts });
+}
+
+function cancelMove() {
+  if (moveRaf) {
+    cancelAnimationFrame(moveRaf);
+    moveRaf = 0;
+  }
+  pendingMove = null;
 }
 
 function stylePayload() {
@@ -982,14 +1061,15 @@ function beginGesture(event) {
   if (state.paused) return;
   if (!textSheet.hidden) return;
 
-  const point = norm(event);
+  const point = norm(event, drawArea());
   pointerId = event.pointerId;
   /* Touch pointers are left uncaptured so a second finger can start a pinch
      and the browser can take the gesture over from a finger stroke. */
   if (event.pointerType !== "touch") {
     try { canvas.setPointerCapture(event.pointerId); } catch {}
   }
-  queueCursor(point);
+  if (CURSOR_TOOLS.has(state.tool)) queueCursor(point);
+  else hideCursor();
   toolHint.classList.add("is-hidden");
   closePalette();
 
@@ -1046,26 +1126,29 @@ function moveGesture(event) {
     ? event.getCoalescedEvents()
     : [];
   const batch = events.length ? events : [event];
-  const points = batch.map((item) => norm(item));
+  const area = drawArea();
+  const points = batch.map((item) => norm(item, area));
   const last = points[points.length - 1];
   if (!last) return;
-  queueCursor(last);
+  const flat = points.flat();
   const tool = activeGesture.tool;
+  if (CURSOR_TOOLS.has(tool)) queueCursor(last);
 
   if (tool === "laser") {
     for (const point of points) addLaserPoint(point[0], point[1]);
-    send({ t: "move", id: activeGesture.id, pts: points.flat() });
+    queueMove(activeGesture.id, flat);
     return;
   }
 
   if (tool === "eraser") {
     for (const point of points) eraseLocally(point[0], point[1]);
-    send({ t: "move", id: activeGesture.id, pts: points.flat() });
+    queueMove(activeGesture.id, flat);
     return;
   }
 
   if (tool === "select" || tool === "hand") {
-    send({ t: "move", id: activeGesture.id, pts: points.flat() });
+    /* The studio only uses the newest position for these gestures. */
+    queueMove(activeGesture.id, last);
     return;
   }
 
@@ -1073,23 +1156,27 @@ function moveGesture(event) {
 
   if (FREEHAND_TOOLS.has(current.tool)) {
     for (const point of points) current.points.push(point);
+    queueMove(current.id, flat);
   } else if (LINEAR_TOOLS.has(current.tool) || SHAPE_TOOLS.has(current.tool)) {
     current.end = last;
+    queueMove(current.id, last);
   }
-  send({ t: "move", id: current.id, pts: points.flat() });
-  if (events.length) scheduleRender();
-  else scheduleRender();
+  scheduleRender();
 }
 
 function endGesture(event) {
   if (pointerId !== event.pointerId) return;
-  if (event.type !== "pointercancel") queueCursor(norm(event));
+  const area = drawArea();
+  const finalPoint = event.type !== "pointercancel" ? norm(event, area) : null;
+  if (finalPoint) queueCursor(finalPoint);
   const tool = activeGesture?.tool || state.tool;
   const id = activeGesture?.id ?? seq;
 
   if (tool === "laser") {
     laser.pressed = false;
     laser.active = laser.points.length > 0;
+    if (finalPoint) queueMove(id, finalPoint);
+    flushMove();
     send({ t: "end", id });
     endPointer();
     renderLaser();
@@ -1097,20 +1184,31 @@ function endGesture(event) {
   }
 
   if (tool === "eraser" || tool === "select" || tool === "hand") {
+    if (finalPoint) queueMove(id, finalPoint);
+    flushMove();
     send({ t: "end", id });
     endPointer();
     return;
   }
 
   if (current) {
-    if (FREEHAND_TOOLS.has(current.tool)) {
-      current.points.push(norm(event));
-    } else if (LINEAR_TOOLS.has(current.tool) || SHAPE_TOOLS.has(current.tool)) {
-      current.end = norm(event);
+    if (finalPoint) {
+      if (FREEHAND_TOOLS.has(current.tool)) {
+        current.points.push(finalPoint);
+      } else if (LINEAR_TOOLS.has(current.tool) || SHAPE_TOOLS.has(current.tool)) {
+        current.end = finalPoint;
+      }
+      queueMove(current.id, finalPoint);
     }
+    flushMove();
     send({ t: "end", id: current.id });
+    /* Base already holds the finished strokes, so appending this one is
+       cheaper than rebuilding every mark at the end of each stroke. */
+    if (baseValid) drawStroke(inkCtx, current, area);
     current = null;
     scheduleRender();
+  } else {
+    flushMove();
   }
   endPointer();
 }
@@ -1122,6 +1220,7 @@ function endPointer() {
   try {
     if (id !== null && canvas.hasPointerCapture?.(id)) canvas.releasePointerCapture(id);
   } catch {}
+  updateUndoUI();
 }
 
 canvas.addEventListener("pointerdown", (event) => {
@@ -1138,8 +1237,10 @@ canvas.addEventListener("pointermove", (event) => {
     if (!state.paused && textSheet.hidden
       && event.buttons === 0
       && (event.pointerType === "pen" || event.pointerType === "mouse")) {
-      if (insideDrawArea(event)) {
-        queueCursor(norm(event));
+      const area = drawArea();
+      const point = layoutPoint(event);
+      if (insidePoint(point, area)) {
+        queueCursor(normPoint(point, area));
         scheduleCursorHide(2200);
       } else if (lastCursorPoint) {
         hideCursor();
@@ -1171,13 +1272,16 @@ canvas.addEventListener("pointerleave", () => {
 function finishCurrent() {
   if (!current) return;
   current = null;
+  baseValid = false;
   scheduleRender();
 }
 
 undoBtn.addEventListener("click", () => {
   finishCurrent();
+  cancelMove();
   if (strokes.length) {
     undone.push(strokes.pop());
+    baseValid = false;
     scheduleRender();
   }
   send({ t: "undo" });
@@ -1186,8 +1290,10 @@ undoBtn.addEventListener("click", () => {
 
 redoBtn.addEventListener("click", () => {
   finishCurrent();
+  cancelMove();
   if (undone.length) {
     strokes.push(undone.pop());
+    baseValid = false;
     scheduleRender();
   }
   send({ t: "redo" });
@@ -1196,11 +1302,13 @@ redoBtn.addEventListener("click", () => {
 
 $("padClear").addEventListener("click", () => {
   if (!window.confirm("Clear the studio canvas and this pad?")) return;
+  cancelMove();
   strokes.length = 0;
   undone.length = 0;
   laser.points = [];
   laser.active = false;
   current = null;
+  baseValid = false;
   scheduleRender();
   renderLaser();
   send({ t: "clear" });
@@ -1243,6 +1351,7 @@ function addText() {
   };
   strokes.push(item);
   undone.length = 0;
+  baseValid = false;
   scheduleRender();
   send({
     t: "text",

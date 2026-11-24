@@ -831,6 +831,11 @@ export function mountCanvas(opts = {}) {
      repaint the diagram underneath. */
   const padCursorCanvas = $("drawPadCursor");
   const padCursorCtx = padCursorCanvas ? padCursorCanvas.getContext("2d") : null;
+  /* The paired tablet's in-progress pen stroke is painted here. Repainting
+     only this layer keeps writing smooth even when the diagram underneath
+     is large. */
+  const padInkCanvas = $("drawPadInk");
+  const padInkCtx = padInkCanvas ? padInkCanvas.getContext("2d") : null;
 
   /* Where the style panel was left, and whether it is folded down to its
      header. Kept per browser alongside the toolbar preference. */
@@ -946,6 +951,13 @@ export function mountCanvas(opts = {}) {
     aiSelWriteBtn: $("aiSelWriteBtn"),
     aiSelDrawBtn: $("aiSelDrawBtn"),
   };
+
+  /* Set only while the paired tablet's pen is down; the in-progress item is
+     painted on its own layer instead of repainting the whole diagram. */
+  let padLiveItem = null;
+  let padLiveDrawn = 0;
+  let padCursorDrawn = null;
+  let padRenderRaf = 0;
 
   const state = {
     elements: [],
@@ -2459,6 +2471,13 @@ export function mountCanvas(opts = {}) {
       if (padCursorCanvas.width !== pw || padCursorCanvas.height !== ph) {
         padCursorCanvas.width = pw;
         padCursorCanvas.height = ph;
+        padCursorDrawn = null;
+      }
+    }
+    if (padInkCanvas) {
+      if (padInkCanvas.width !== pw || padInkCanvas.height !== ph) {
+        padInkCanvas.width = pw;
+        padInkCanvas.height = ph;
       }
     }
     state.dpr = dpr;
@@ -3249,7 +3268,7 @@ export function mountCanvas(opts = {}) {
     ctx.scale(z, z);
     const splitFlow = !!flowCtx && !state.exportMode;
     for (const item of state.elements) {
-      if (item.id === state.editingId) continue;
+      if (item.id === state.editingId || item === padLiveItem) continue;
       drawElement(ctx, item, { skipStroke: splitFlow && isFlowAnimated(item) });
     }
     if (state.draft) drawElement(ctx, state.draft);
@@ -3264,6 +3283,25 @@ export function mountCanvas(opts = {}) {
     drawFlow();
     syncFlowLoop();
     drawLaser();
+    drawPadInk();
+  }
+
+  /* Pad samples arrive in bursts. Apply every point immediately, but paint
+     at most once per frame so a fast pen cannot queue up dozens of full
+     diagram repaints. */
+  function requestPadRender() {
+    if (padRenderRaf) return;
+    padRenderRaf = requestAnimationFrame(() => {
+      padRenderRaf = 0;
+      render();
+    });
+  }
+
+  function cancelPadRender() {
+    if (padRenderRaf) {
+      cancelAnimationFrame(padRenderRaf);
+      padRenderRaf = 0;
+    }
   }
 
   /* --- chrome ---------------------------------------------- */
@@ -6980,8 +7018,12 @@ export function mountCanvas(opts = {}) {
      ratio, so a circle drawn on the pad is a circle on the screen even when
      the two screens have different shapes. The margins stay empty. */
   function padRegion() {
-    const width = Math.max(1, canvas.clientWidth);
-    const height = Math.max(1, canvas.clientHeight);
+    /* Read the backing size rather than clientWidth/clientHeight: this is
+       called for every incoming pen point, and forcing layout there makes
+       the remote stroke stutter. */
+    const dpr = state.dpr || 1;
+    const width = Math.max(1, canvas.width / dpr);
+    const height = Math.max(1, canvas.height / dpr);
     const aspect = Number(pad.aspect) > 0 ? Number(pad.aspect) : width / height;
     let w = width;
     let h = w / aspect;
@@ -6992,8 +7034,7 @@ export function mountCanvas(opts = {}) {
     return { x: (width - w) / 2, y: (height - h) / 2, w, h };
   }
 
-  function padPoint(nx, ny) {
-    const r = padRegion();
+  function padPoint(nx, ny, r = padRegion()) {
     const px = r.x + clamp(Number(nx), 0, 1) * r.w;
     const py = r.y + clamp(Number(ny), 0, 1) * r.h;
     return { px, py, x: wx(px), y: wy(py) };
@@ -7045,13 +7086,69 @@ export function mountCanvas(opts = {}) {
     return luminance > 0.6 ? "rgba(16, 15, 13, 0.62)" : "rgba(255, 253, 247, 0.9)";
   }
 
+  function drawPadInk() {
+    if (!padInkCtx || !padInkCanvas) return;
+    const dpr = state.dpr || 1;
+    const w = padInkCanvas.width / dpr;
+    const h = padInkCanvas.height / dpr;
+    padInkCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    padInkCtx.clearRect(0, 0, w, h);
+    padLiveDrawn = 0;
+    if (!padLiveItem || !state.isOpen || state.exportMode) return;
+
+    const z = state.view.zoom;
+    padInkCtx.save();
+    padInkCtx.translate(-state.view.x * z, -state.view.y * z);
+    padInkCtx.scale(z, z);
+    drawElement(padInkCtx, padLiveItem);
+    padInkCtx.restore();
+    padLiveDrawn = padLiveItem.points.length;
+  }
+
+  /* Add only the points that arrived since the last frame. Re-rendering the
+     whole growing stroke every frame is what made long strokes stutter. */
+  function appendPadInk(item) {
+    if (!padInkCtx || !padLiveItem || item !== padLiveItem) return;
+    const points = item.points;
+    const from = padLiveDrawn;
+    if (!from || from >= points.length) {
+      if (from > points.length) drawPadInk();
+      return;
+    }
+
+    const z = state.view.zoom;
+    padInkCtx.save();
+    padInkCtx.lineCap = "round";
+    padInkCtx.lineJoin = "round";
+    padInkCtx.strokeStyle = item.stroke;
+    padInkCtx.lineWidth = Math.max(0.5, item.strokeWidth) * z;
+    padInkCtx.globalAlpha = clamp(Number(item.opacity) || 1, 0.05, 1);
+    padInkCtx.beginPath();
+    const previous = points[Math.max(0, from - 1)];
+    padInkCtx.moveTo(sx(item.x + previous.x), sy(item.y + previous.y));
+    for (let i = from; i < points.length; i += 1) {
+      padInkCtx.lineTo(sx(item.x + points[i].x), sy(item.y + points[i].y));
+    }
+    padInkCtx.stroke();
+    padInkCtx.restore();
+    padLiveDrawn = points.length;
+  }
+
   function drawPadCursor() {
     if (!padCursorCtx || !padCursorCanvas) return;
     const dpr = state.dpr || 1;
     const w = padCursorCanvas.width / dpr;
     const h = padCursorCanvas.height / dpr;
     padCursorCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    padCursorCtx.clearRect(0, 0, w, h);
+    /* Only the cursor's old footprint needs clearing. Clearing the whole
+       overlay sixty times a second competes with the ink for frame time. */
+    const previous = padCursorDrawn;
+    padCursorDrawn = null;
+    if (previous) {
+      padCursorCtx.clearRect(previous.x, previous.y, previous.w, previous.h);
+    } else {
+      padCursorCtx.clearRect(0, 0, w, h);
+    }
 
     const cursor = pad.cursor;
     if (!cursor || !state.isOpen || state.exportMode) return;
@@ -7136,6 +7233,13 @@ export function mountCanvas(opts = {}) {
     }
 
     padCursorCtx.restore();
+    const reach = radius + 9;
+    padCursorDrawn = {
+      x: px - reach - 102,
+      y: py - reach - 54,
+      w: (reach + 102) * 2,
+      h: (reach + 54) * 2,
+    };
   }
 
   function clearPadCursor({ redraw = true } = {}) {
@@ -7203,10 +7307,12 @@ export function mountCanvas(opts = {}) {
     };
   }
 
-  function padPoints(pts) {
+  function padPoints(pts, region = padRegion()) {
     const out = [];
     if (!Array.isArray(pts)) return out;
-    for (let i = 0; i + 1 < pts.length; i += 2) out.push(padPoint(pts[i], pts[i + 1]));
+    for (let i = 0; i + 1 < pts.length; i += 2) {
+      out.push(padPoint(pts[i], pts[i + 1], region));
+    }
     return out;
   }
 
@@ -7214,6 +7320,7 @@ export function mountCanvas(opts = {}) {
     if (!state.isOpen || state.exportMode) return false;
     const tool = msg?.tool;
     if (!PAD_TOOLS.has(tool)) return false;
+    cancelPadRender();
     if (state.editingId) commitText();
     if (state.pending) cancelPendingDraw();
     finishPadGesture();
@@ -7278,12 +7385,26 @@ export function mountCanvas(opts = {}) {
     if (!PAD_DRAW_TOOLS.has(tool)) return false;
 
     const style = padStyle(msg.style);
+    const hadSelection = state.selected.size > 0;
     const item = blankElement(tool, p.x, p.y, 0, 0, style);
     state.elements.push(item);
     state.selected.clear();
     pad.gesture = { kind: "draw", id: String(msg.id ?? ""), tool, item, start: p };
+    padLiveItem = tool === "pen"
+      && Number(style.opacity) >= 0.999
+      && style.strokeStyle === "solid"
+      && padInkCtx
+      ? item
+      : null;
     updateCount();
-    render();
+    if (padLiveItem) {
+      /* Only a previous selection needs the base repainted once; otherwise
+         the layer already on screen is still a valid background. */
+      if (hadSelection) render();
+      else drawPadInk();
+    } else {
+      render();
+    }
     return true;
   }
 
@@ -7304,7 +7425,7 @@ export function mountCanvas(opts = {}) {
       }
       if (changed) g.erased = true;
       updateCount();
-      render();
+      requestPadRender();
       return true;
     }
 
@@ -7314,7 +7435,7 @@ export function mountCanvas(opts = {}) {
       if (!p) return true;
       state.view.x = g.view.x - (p.px - g.start.px) / state.view.zoom;
       state.view.y = g.view.y - (p.py - g.start.py) / state.view.zoom;
-      render();
+      requestPadRender();
       return true;
     }
 
@@ -7337,7 +7458,7 @@ export function mountCanvas(opts = {}) {
       }
       g.moved = true;
       routeBoundArrows();
-      render();
+      requestPadRender();
       return true;
     }
 
@@ -7368,7 +7489,8 @@ export function mountCanvas(opts = {}) {
         item.w = Math.abs(p.x - g.start.x);
         item.h = Math.abs(p.y - g.start.y);
       }
-      render();
+      if (item === padLiveItem) appendPadInk(item);
+      else requestPadRender();
       return true;
     }
 
@@ -7378,8 +7500,14 @@ export function mountCanvas(opts = {}) {
   /* Finalise whatever the tablet started: keep partial ink when a connection
      drops, and make sure a completed stroke becomes one undo step. */
   function finishPadGesture({ commit = true } = {}) {
+    cancelPadRender();
     const g = pad.gesture;
     pad.gesture = null;
+    if (padLiveItem) {
+      padLiveItem = null;
+      padLiveDrawn = 0;
+      drawPadInk();
+    }
     if (!g) return;
 
     if (g.kind === "draw") {
@@ -7516,6 +7644,7 @@ export function mountCanvas(opts = {}) {
   }
 
   function close() {
+    cancelPadRender();
     finishPadGesture({ commit: true });
     clearPadCursor();
     if (state.editingId) commitText();

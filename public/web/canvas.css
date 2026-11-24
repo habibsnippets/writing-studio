@@ -904,7 +904,7 @@
 
 /* The laser trail is a separate layer: it fades without repainting the
    diagram, and it is never part of an export. */
-#drawLaser, #drawFlow, #drawPadCursor {
+#drawLaser, #drawFlow, #drawPadInk, #drawPadCursor {
   position: absolute;
   inset: 0;
   display: block;
