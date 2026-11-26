@@ -46,7 +46,7 @@ import {
   resolveLocalAsset,
   writeLocalPosts,
 } from "./lib/local-blog.mjs";
-import { moveLocalToNote, moveNoteToLocal } from "./lib/transfer.mjs";
+import { moveLocalToNote, moveNoteToLocal, moveLocalToSite, moveNoteToSite } from "./lib/transfer.mjs";
 import {
   listNotes,
   getNote,
@@ -571,6 +571,29 @@ async function api(req, res, url) {
     try {
       const { slug, folder = "" } = await json(req);
       return send(res, 200, await moveLocalToNote(slug, folder));
+    } catch (err) {
+      return send(res, err.code || 500, { error: err.message });
+    }
+  }
+
+  /* Move a local post or a private note into the connected Pages site,
+     media included. The site's own conventions decide the filename and
+     frontmatter; the source is removed only after the copy is written. */
+  if (req.method === "POST" && route === "posts/move-to-site") {
+    try {
+      const { slug, sectionId = "" } = await json(req);
+      const workspace = await readWorkspace();
+      return send(res, 200, await moveLocalToSite(workspace, slug, sectionId));
+    } catch (err) {
+      return send(res, err.code || 500, { error: err.message });
+    }
+  }
+
+  if (req.method === "POST" && route === "notes/move-to-site") {
+    try {
+      const { path: notePath, sectionId = "" } = await json(req);
+      const workspace = await readWorkspace();
+      return send(res, 200, await moveNoteToSite(workspace, notePath, sectionId));
     } catch (err) {
       return send(res, err.code || 500, { error: err.message });
     }

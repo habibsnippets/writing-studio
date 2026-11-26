@@ -561,27 +561,27 @@ function setMode(mode) {
    it, the way a LaTeX editor pairs its PDF pane with the source. Fullscreen
    has no editor beside it, so the click is deliberately inert there. */
 
-function wordAtPreviewPoint(x, y, block) {
-  let node = null;
-  let offset = 0;
+function caretAtPoint(x, y) {
   if (document.caretPositionFromPoint) {
     const position = document.caretPositionFromPoint(x, y);
-    if (position) {
-      node = position.offsetNode;
-      offset = position.offset;
-    }
-  } else if (document.caretRangeFromPoint) {
-    const range = document.caretRangeFromPoint(x, y);
-    if (range) {
-      node = range.startContainer;
-      offset = range.startOffset;
-    }
+    if (position) return { node: position.offsetNode, offset: position.offset };
+    return null;
   }
+  if (document.caretRangeFromPoint) {
+    const range = document.caretRangeFromPoint(x, y);
+    if (range) return { node: range.startContainer, offset: range.startOffset };
+  }
+  return null;
+}
+
+function wordAtPreviewPoint(x, y, block) {
+  const caret = caretAtPoint(x, y);
+  const node = caret?.node;
   if (!node || node.nodeType !== Node.TEXT_NODE || !block.contains(node)) return "";
 
   const value = node.nodeValue || "";
   const isWordChar = (ch) => /[\p{L}\p{N}_'-]/u.test(ch);
-  let from = Math.min(offset, value.length);
+  let from = Math.min(caret.offset, value.length);
   let to = from;
   while (from > 0 && isWordChar(value[from - 1])) from -= 1;
   while (to < value.length && isWordChar(value[to])) to += 1;
@@ -597,6 +597,26 @@ function nextPreviewLine(block) {
     if (Number.isFinite(value) && value > current && value < next) next = value;
   }
   return next;
+}
+
+/* A paragraph keeps the source's line breaks as <br>, so the clicked
+   visual line maps straight back to its line in the editor. */
+function previewSourceLine(block, startLine, x, y, totalLines) {
+  const caret = caretAtPoint(x, y);
+  const node = caret?.node;
+  if (!node || node.nodeType !== Node.TEXT_NODE || !block.contains(node)) return startLine;
+  /* Code keeps its newlines inside <pre>, not as <br>. */
+  if (block.querySelector("pre")) return startLine;
+
+  const range = document.createRange();
+  try {
+    range.setStart(block, 0);
+    range.setEnd(node, Math.min(caret.offset, (node.nodeValue || "").length));
+  } catch {
+    return startLine;
+  }
+  const breaks = range.cloneContents().querySelectorAll("br").length;
+  return Math.min(totalLines - 1, startLine + breaks);
 }
 
 function previewSourceOffset(target, x, y) {
@@ -620,13 +640,20 @@ function previewSourceOffset(target, x, y) {
   const nextLine = nextPreviewLine(block);
   const end = Number.isFinite(nextLine) && nextLine < starts.length ? starts[nextLine] : text.length;
 
-  /* The exact word saves a jump to the top of a long paragraph. */
+  const line = previewSourceLine(block, startLine, x, y, lines.length);
+  const lineStart = starts[line];
+  const lineEnd = lineStart + lines[line].length;
+
+  /* The exact word saves a jump to the top of a long paragraph. Look on the
+     clicked line first: the same word often appears earlier in the block. */
   const word = wordAtPreviewPoint(x, y, block);
   if (word) {
-    const local = text.slice(start, end).indexOf(word);
-    if (local >= 0) return start + local;
+    const local = text.slice(lineStart, lineEnd).indexOf(word);
+    if (local >= 0) return lineStart + local;
+    const wider = text.slice(start, end).indexOf(word);
+    if (wider >= 0) return start + wider;
   }
-  return start;
+  return lineStart;
 }
 
 let sourceFlashEl = null;
@@ -674,7 +701,9 @@ preview.addEventListener("click", (event) => {
   if (ann.tool !== "pointer") return;
   if (event.defaultPrevented || event.button !== 0) return;
   if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  if (window.getSelection?.()?.toString().trim()) return;
+  /* A double click leaves its word selected, so only ignore a selection
+     the user made before clicking. */
+  if (event.detail < 2 && window.getSelection?.()?.toString().trim()) return;
 
   const target = event.target;
   if (!(target instanceof Element)) return;

@@ -33,6 +33,7 @@ There is no account, no cloud, no database, and no telemetry. Your writing stays
   - [Private notes](#private-notes)
   - [AI assistant with your own key](#ai-assistant-with-your-own-key)
   - [GitHub Pages connection](#github-pages-connection)
+  - [Moving writing into a connected Pages site](#moving-writing-into-a-connected-pages-site)
   - [Removing a published Pages post](#removing-a-published-pages-post)
   - [Themes and terminal logo](#themes-and-terminal-logo)
 - [Your data and privacy](#your-data-and-privacy)
@@ -224,6 +225,7 @@ The **Local blog** is the studio's own publishable archive. It is separate from 
 - Code blocks get copy buttons; tables scroll horizontally when they are wide.
 - Upload images by dragging them into the editor. They are stored in `content/<slug>/assets/` and referenced relatively, so the whole article folder can be moved, imported, or backed up as one unit.
 - **Publish** marks the post live and rebuilds `dist/`; **Move back to drafts** marks it as a draft.
+- When a GitHub Pages site is connected, the arrow button on a post **moves it into that site** with its images and drawings, ready to commit and push.
 - **Pin from top** keeps an article at the top of the archive.
 - **Download Markdown** exports the source file.
 - **Open live page** opens the generated local article at `/writing/<slug>/`.
@@ -343,7 +345,7 @@ The **Private notes** group in the sidebar is an Obsidian-style folder vault und
 - `[[Note]]` links open the linked note in the studio. Missing targets show a small dashed marker instead of a broken link.
 - Obsidian Canvas (`.canvas`) and Excalidraw (`.excalidraw`, `.excalidraw.md`) files are embedded as read-only drawings with their text, images, edges and arrowheads. Excalidraw text is not editable in the studio; open the drawing in Obsidian to change it.
 - `.obsidian/` configuration folders and other hidden files are skipped during import. `.excalidraw.md` drawing payloads are kept as attachments but are not listed as prose notes.
-- Use the arrow button on a private note to **move it to the Local blog** as a draft, pictures included.
+- Use the arrow button on a private note to **move it to the Local blog** as a draft, pictures included. Once a GitHub Pages site is connected, a second arrow moves the note straight into the site, media included.
 - Notes use frontmatter for `title`, `created`, and `updated`; the body is ordinary Markdown.
 - The status chip says **Private**, and Publish / Pin / Unpublish are not offered.
 - Deleting a note or folder is permanent; the confirmation dialog tells you how many notes will be removed.
@@ -406,6 +408,17 @@ Once connected:
 The connection is stored in `data/workspace.json`, outside the Pages repository and ignored by Git. The scanner understands Jekyll / GitHub Pages, Hugo, Astro, Eleventy, Next.js, Nuxt, Gatsby, Docusaurus, VitePress, MkDocs, and plain static sites.
 
 Path handling is deliberately OS-agnostic: every repo-relative key is stored with forward slashes, containment checks use `path.relative` (so Windows' case-insensitive drive letters cannot be escaped), symlinked folders are skipped while scanning, and no shell command is ever run. On Windows, keep the site folder on a local drive rather than inside OneDrive's on-demand placeholders, which can block reads.
+
+### Moving writing into a connected Pages site
+
+A local blog post or a private note can move into the connected repo without copying and pasting. The row's arrow button (**Move to GitHub Pages**, beside the arrow that moves between notes and the Local blog) is shown once a site is connected.
+
+1. Click the arrow on a **Local blog** post or a **Private notes** note and confirm the move.
+2. If the site has more than one writing section, choose the destination folder.
+3. The studio creates the post with the site's own filename, date prefix and frontmatter conventions, then copies every image, SVG, PDF, drawing or download the body references into the site's asset folder (for example `assets/writing-studio/<post>/`), rewriting the links to the public URLs. Files in the article's `assets/` folder travel even when the body does not link them.
+4. Only after the Pages copy and its media are written does the studio remove the source from the Local blog or the private vault. A failure leaves the original untouched.
+
+Imported HTML posts are read-only and cannot be moved this way; create a Pages post and paste the HTML there instead. As always, the studio does not run Git — review the new file, build the site if it has a build step, then commit and push.
 
 ### Removing a published Pages post
 

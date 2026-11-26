@@ -12,7 +12,7 @@
    ============================================================ */
 
 import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, writeFile, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, readFile, readdir, rm, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import LZString from "lz-string";
 import net from "node:net";
@@ -404,6 +404,70 @@ async function main() {
 
     const post = (route, payload) =>
       fetch(base + route, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+
+    /* --- moving local writing into the connected Pages site ---- */
+    const moveSlug = "pages-move";
+    const moveDir = path.join(dataDir, "content", moveSlug);
+    await mkdir(path.join(moveDir, "assets", "drawings"), { recursive: true });
+    await writeFile(path.join(moveDir, "assets", "drawings", "flow.svg"), '<svg xmlns="http://www.w3.org/2000/svg"><rect width="2" height="2"/></svg>');
+    await writeFile(path.join(moveDir, "assets", "extra.png"), "unused but part of the article");
+    const createLocal = await post("/api/post", {
+      meta: { slug: moveSlug, title: "Pages move", dateISO: "2026-11-26", description: "Local to Pages.", draft: false },
+      markdown: "Opening line.\n\n![diagram](assets/drawings/flow.svg)\n",
+    });
+    check("a local post is ready to move", createLocal.status === 200, `status ${createLocal.status}`);
+
+    const moved = await post("/api/posts/move-to-site", { slug: moveSlug, sectionId: section.id });
+    const movedJson = await moved.json().catch(() => ({}));
+    check("a local post moves into the connected Pages site", moved.status === 200 && !!movedJson.to?.id, JSON.stringify(movedJson));
+    const movedRel = movedJson.to?.id || "";
+    const movedText = movedRel ? await readFile(path.join(siteDir, movedRel), "utf8").catch(() => "") : "";
+    check("the moved Pages post keeps the body", movedText.includes("Opening line."), movedText.slice(0, 120));
+    check("the moved Pages post follows the site's date-prefixed name", /_posts\/2026-11-26-/.test(movedRel), movedRel);
+    check("the moved Pages post uses the site's frontmatter", /title: Pages move/.test(movedText), movedText.slice(0, 120));
+    check(
+      "the moved picture uses the site's public asset path",
+      /!\[diagram\]\(\/assets\/writing-studio\/[^)]+\/drawings\/flow\.svg\)/.test(movedText),
+      movedText
+    );
+    const moveAssets = await readdir(path.join(siteDir, "assets", "writing-studio"), { recursive: true }).catch(() => []);
+    check(
+      "the moved picture is written into the site",
+      moveAssets.some((file) => String(file).endsWith("drawings/flow.svg")),
+      JSON.stringify(moveAssets)
+    );
+    check(
+      "files the body does not link travel too",
+      moveAssets.some((file) => String(file).endsWith("extra.png")),
+      JSON.stringify(moveAssets)
+    );
+    check("the local copy is removed after the move", !(await stat(moveDir).then(() => true, () => false)));
+    const movedList = await (await fetch(base + "/api/workspace/posts")).json();
+    check(
+      "the moved post is listed under the Pages section",
+      (movedList.posts || []).some((entry) => entry.id === movedRel),
+      JSON.stringify((movedList.posts || []).map((entry) => entry.id))
+    );
+
+    const moveNotePath = "Move to Pages/Note.md";
+    const moveNoteDir = path.join(dataDir, "data", "notes", "Move to Pages");
+    await mkdir(path.join(moveNoteDir, "assets"), { recursive: true });
+    await writeFile(
+      path.join(moveNoteDir, "Note.md"),
+      "---\ntitle: Note for Pages\ncreated: 2026-11-20T00:00:00.000Z\nupdated: 2026-11-20T00:00:00.000Z\n---\n\nA private note.\n\n![shot](assets/shot.png)\n"
+    );
+    await writeFile(path.join(moveNoteDir, "assets", "shot.png"), "png bytes");
+    const noteMoved = await post("/api/notes/move-to-site", { path: moveNotePath, sectionId: section.id });
+    const noteMovedJson = await noteMoved.json().catch(() => ({}));
+    check("a private note moves into the connected Pages site", noteMoved.status === 200 && !!noteMovedJson.to?.id, JSON.stringify(noteMovedJson));
+    const noteText = noteMovedJson.to?.id ? await readFile(path.join(siteDir, noteMovedJson.to.id), "utf8").catch(() => "") : "";
+    check("the moved note keeps its body", noteText.includes("A private note."), noteText.slice(0, 120));
+    check(
+      "the moved note's picture uses the site's public asset path",
+      /!\[shot\]\(\/assets\/writing-studio\/[^)]+shot\.png\)/.test(noteText),
+      noteText
+    );
+    check("the private note is removed after the move", !(await stat(path.join(moveNoteDir, "Note.md")).then(() => true, () => false)));
 
     const hugoScan = (await (await post("/api/workspace/scan", { repoRoot: hugoDir })).json()).scan;
     check("Hugo site is detected", hugoScan?.generator === "hugo", hugoScan?.generator);

@@ -196,6 +196,8 @@ const state = {
   workspace: null,
   savedWorkspace: null,
   siteSections: [],
+  /* What to move once a section is chosen from the picker. */
+  pendingMove: null,
   siteStep: 1,
   siteScan: null,
   siteSelected: new Set(),
@@ -417,6 +419,7 @@ const ICON = {
   trash: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M6.3 4.5V2.8h3.4v1.7M4.4 4.5l.6 9h6l.6-9M6.7 7v4M9.3 7v4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   toBlog: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5v9M13 3.5v9M4.5 8h6M8 5.5 10.5 8 8 10.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
   toNote: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5v9M13 3.5v9M11 8H5M7.5 5.5 5 8l2.5 2.5" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
+  toPages: `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 8h7M7 5.5 9.5 8 7 10.5M13 3v10" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`,
 };
 
 function groupHead(label, icon, actions = [], drop = "", { group = "", collapsed = false } = {}) {
@@ -497,6 +500,7 @@ function renderNoteRow(note, depth, q) {
       </button>
       <span class="tree-actions">
         <button class="tree-action" type="button" data-action="note-to-local" data-path="${escapeHtml(note.path)}" title="Move to local blog" aria-label="Move ${escapeHtml(note.title)} to the local blog">${ICON.toBlog}</button>
+        ${state.workspace ? `<button class="tree-action" type="button" data-action="note-to-site" data-path="${escapeHtml(note.path)}" title="Move to GitHub Pages" aria-label="Move ${escapeHtml(note.title)} to GitHub Pages">${ICON.toPages}</button>` : ""}
         <button class="tree-action danger" type="button" data-action="delete-note" data-path="${escapeHtml(note.path)}" title="Delete note" aria-label="Delete ${escapeHtml(note.title)}">${ICON.trash}</button>
       </span>
     </div>`;
@@ -545,6 +549,7 @@ function renderLocalItem(post, q) {
       </button>
       <span class="tree-actions">
         <button class="tree-action" type="button" data-action="local-to-note" data-slug="${escapeHtml(post.slug)}" title="Move to private notes" aria-label="Move ${escapeHtml(post.title)} to private notes">${ICON.toNote}</button>
+        ${state.workspace ? `<button class="tree-action" type="button" data-action="local-to-site" data-slug="${escapeHtml(post.slug)}" title="Move to GitHub Pages" aria-label="Move ${escapeHtml(post.title)} to GitHub Pages">${ICON.toPages}</button>` : ""}
       </span>
     </div>`;
 }
@@ -739,6 +744,14 @@ async function handleListAction(button) {
   }
   if (action === "local-to-note") {
     await moveLocalToNote(button.dataset.slug);
+    return;
+  }
+  if (action === "note-to-site") {
+    await moveNoteToSite(button.dataset.path);
+    return;
+  }
+  if (action === "local-to-site") {
+    await moveLocalToSite(button.dataset.slug);
     return;
   }
   if (action === "delete-folder") {
@@ -2167,6 +2180,102 @@ async function moveLocalToNote(slug) {
     toast(`Moved “${label}” to Private notes`);
   } catch (err) {
     showBanner("error", `<strong>Could not move the post.</strong> ${escapeHtml(err.message)}`);
+  }
+}
+
+/* --- moving into the connected GitHub Pages site --- */
+
+function connectedSections() {
+  return state.siteSections.length ? state.siteSections : state.workspace?.sections || [];
+}
+
+function siteMoveReady() {
+  if (!state.workspace) {
+    toast("Connect a GitHub Pages site first");
+    return false;
+  }
+  if (!connectedSections().length) {
+    toast("No writing sections are connected");
+    return false;
+  }
+  return true;
+}
+
+async function moveLocalToSite(slug) {
+  if (!siteMoveReady()) return;
+  const post = state.localPosts.find((candidate) => candidate.slug === slug);
+  const label = post?.title || slug;
+  const ok = confirm(
+    `Move “${label}” to GitHub Pages (${state.workspace.repoName})?\n\n` +
+      "The article, its Markdown and every image, drawing or file it uses are copied into the connected site. " +
+      "The Local blog copy is then removed. The studio does not run Git, so review the files and commit them yourself."
+  );
+  if (!ok) return;
+
+  const sections = connectedSections();
+  if (sections.length > 1) {
+    openSectionPicker({ kind: "local", key: slug, label });
+    return;
+  }
+  await performLocalToSite(slug, sections[0].id);
+}
+
+async function performLocalToSite(slug, sectionId) {
+  const label = state.localPosts.find((candidate) => candidate.slug === slug)?.title || slug;
+  const wasOpen = state.source === "local" && state.meta?.slug === slug;
+  if (wasOpen && !(await flushDirty())) return;
+
+  try {
+    const data = await postJson("/api/posts/move-to-site", { slug, sectionId });
+    await refreshList();
+    if (wasOpen) await openPost(data.to.id, "site");
+    showBanner(
+      "site",
+      `<strong>Moved to GitHub Pages.</strong> “${escapeHtml(label)}” is now <code>${escapeHtml(data.to.path)}</code> in ${escapeHtml(data.to.repoName || "the connected site")}. ` +
+        "Review it, then commit and push from your terminal."
+    );
+    toast("Moved to GitHub Pages");
+  } catch (err) {
+    showBanner("error", `<strong>Could not move the post.</strong> ${escapeHtml(err.message)}`);
+  }
+}
+
+async function moveNoteToSite(notePath) {
+  if (!siteMoveReady()) return;
+  const note = state.notes.notes.find((candidate) => candidate.path === notePath);
+  const label = note?.title || notePath;
+  const ok = confirm(
+    `Move “${label}” to GitHub Pages (${state.workspace.repoName})?\n\n` +
+      "The note, its Markdown and every image, drawing or file it uses are copied into the connected site. " +
+      "The private note is then removed from your vault. The studio does not run Git, so review the files and commit them yourself."
+  );
+  if (!ok) return;
+
+  const sections = connectedSections();
+  if (sections.length > 1) {
+    openSectionPicker({ kind: "note", key: notePath, label });
+    return;
+  }
+  await performNoteToSite(notePath, sections[0].id);
+}
+
+async function performNoteToSite(notePath, sectionId) {
+  const label = state.notes.notes.find((candidate) => candidate.path === notePath)?.title || notePath;
+  const wasOpen = state.source === "note" && state.meta?.path === notePath;
+  if (wasOpen && !(await flushDirty())) return;
+
+  try {
+    const data = await postJson("/api/notes/move-to-site", { path: notePath, sectionId });
+    await refreshList();
+    if (wasOpen) await openPost(data.to.id, "site");
+    showBanner(
+      "site",
+      `<strong>Moved to GitHub Pages.</strong> “${escapeHtml(label)}” is now <code>${escapeHtml(data.to.path)}</code> in ${escapeHtml(data.to.repoName || "the connected site")}. ` +
+        "Review it, then commit and push from your terminal."
+    );
+    toast("Moved to GitHub Pages");
+  } catch (err) {
+    showBanner("error", `<strong>Could not move the note.</strong> ${escapeHtml(err.message)}`);
   }
 }
 
@@ -4303,9 +4412,10 @@ function closeSiteModal() {
   siteError("");
 }
 
-function openSectionPicker() {
-  const sections = state.siteSections.length ? state.siteSections : state.workspace?.sections || [];
+function openSectionPicker(pendingMove = null) {
+  const sections = connectedSections();
   if (!sections.length) return;
+  state.pendingMove = pendingMove;
   el.sectionChoices.innerHTML = sections
     .map((section) => {
       const count = state.sitePosts.filter((post) => post.sectionId === section.id).length;
@@ -4324,6 +4434,7 @@ function openSectionPicker() {
 
 function closeSectionPicker() {
   el.sectionModal.hidden = true;
+  state.pendingMove = null;
 }
 
 function renderSiteScan() {
@@ -4748,8 +4859,14 @@ function initSiteConnect() {
   el.sectionChoices.addEventListener("click", (event) => {
     const choice = event.target.closest("[data-section-id]");
     if (!choice) return;
+    const pending = state.pendingMove;
     closeSectionPicker();
-    resetEditor(choice.dataset.sectionId, "site");
+    if (!pending) {
+      resetEditor(choice.dataset.sectionId, "site");
+      return;
+    }
+    if (pending.kind === "note") performNoteToSite(pending.key, choice.dataset.sectionId);
+    else performLocalToSite(pending.key, choice.dataset.sectionId);
   });
   el.sectionModalClose.addEventListener("click", closeSectionPicker);
   el.sectionModalCancel.addEventListener("click", closeSectionPicker);
