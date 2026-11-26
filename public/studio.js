@@ -1666,7 +1666,16 @@ const commands = {
   bold: () => surround("**", "**", "bold text"),
   italic: () => surround("*", "*", "italic"),
   strike: () => surround("~~", "~~", "text"),
-  code: () => surround("`", "`", "code"),
+  code: () => {
+    const selected = el.editor.value.slice(el.editor.selectionStart, el.editor.selectionEnd);
+    /* A multi-line selection is a block, so fence it: single backticks would
+       collapse the snippet into one paragraph of inline code. */
+    if (selected.includes("\n")) {
+      commands.codeblock();
+      return;
+    }
+    surround("`", "`", "code");
+  },
   link: () => {
     const { selectionStart: s, selectionEnd: e, value } = el.editor;
     const selected = value.slice(s, e);

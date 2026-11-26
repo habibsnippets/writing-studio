@@ -14,8 +14,9 @@ import {
   insideFence,
   isCodeSnippet,
   languageLabel,
+  loneCodeBlockAt,
   renderCodeBlock,
-} from "../code-highlight.js?v=20261126";
+} from "../code-highlight.js?v=20261127";
 import { kvGet, kvSet } from "./store.js";
 
 /* --- dom ---------------------------------------------------- */
@@ -269,6 +270,19 @@ function renderMarkdown(source, imageUrl = (url) => url, baseLine = 0) {
       while (i < lines.length && !close.test(lines[i])) code.push(lines[i++]);
       i += 1;
       out.push(renderCodeBlock(code.join("\n"), fence[2], lineAttr));
+      continue;
+    }
+
+    /* A snippet wrapped in single backticks (`` ` … ` ``) is inline code in
+       Markdown, so it used to fold into one paragraph. Read it as a block. */
+    const lone = loneCodeBlockAt(lines, i);
+    if (lone) {
+      if (lone.prefix) out.push(`<p${lineAttr}>${inlineMd(lone.prefix, imageUrl)}</p>`);
+      out.push(renderCodeBlock(lone.code, lone.language, lone.prefix ? "" : lineAttr));
+      if (lone.suffix) {
+        out.push(`<p data-line="${baseLine + lone.end}">${inlineMd(lone.suffix, imageUrl)}</p>`);
+      }
+      i = lone.end + 1;
       continue;
     }
 
@@ -1156,7 +1170,16 @@ const commands = {
   bold: () => surround("**", "**", "bold text"),
   italic: () => surround("*", "*", "italic"),
   strike: () => surround("~~", "~~", "text"),
-  code: () => surround("`", "`", "code"),
+  code: () => {
+    const selected = noteBody.value.slice(noteBody.selectionStart, noteBody.selectionEnd);
+    /* A multi-line selection is a block, so fence it: single backticks would
+       collapse the snippet into one paragraph of inline code. */
+    if (selected.includes("\n")) {
+      commands.codeblock();
+      return;
+    }
+    surround("`", "`", "code");
+  },
   link: () => {
     const { selectionStart: start, selectionEnd: end, value } = noteBody;
     const selected = value.slice(start, end);

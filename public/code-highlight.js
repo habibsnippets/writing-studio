@@ -407,6 +407,57 @@ export function highlightCode(code, language) {
   return escapeHtml(text);
 }
 
+/* Single backticks are inline code, but people (and the inline-code
+   button) sometimes wrap a whole snippet in them. An inline span cannot
+   cross a line break in practice, so a lone backtick whose partner sits
+   on a later line and whose contents read as code is a code block.
+   `lines` is the whole document; `start` is the line to inspect. */
+export function loneCodeBlockAt(lines, start) {
+  const line = lines[start];
+  if (typeof line !== "string" || !line.includes("`")) return null;
+
+  const runsIn = (value) => {
+    const found = [];
+    const re = /`+/g;
+    let match;
+    while ((match = re.exec(value))) {
+      if (match[0].length <= 2) found.push({ index: match.index, length: match[0].length });
+    }
+    return found;
+  };
+
+  const runs = runsIn(line);
+  for (let k = 0; k < runs.length; k += 1) {
+    const run = runs[k];
+    const partner = runs[k + 1];
+    if (partner && partner.length === run.length) {
+      k += 1;
+      continue;
+    }
+    for (let j = start + 1; j < lines.length; j += 1) {
+      const close = runsIn(lines[j]).find((r) => r.length === run.length);
+      if (!close) continue;
+      const code = [
+        line.slice(run.index + run.length),
+        ...lines.slice(start + 1, j),
+        lines[j].slice(0, close.index),
+      ]
+        .join("\n")
+        .replace(/^\n+|\n+$/g, "");
+      const language = detectLanguage(code);
+      if (!language) break;
+      return {
+        end: j,
+        language,
+        code,
+        prefix: line.slice(0, run.index).replace(/\s+$/, ""),
+        suffix: lines[j].slice(close.index + close.length).replace(/^\s+/, ""),
+      };
+    }
+  }
+  return null;
+}
+
 /** The shared markup for a fenced block, used by both Markdown renderers. */
 export function renderCodeBlock(code, language = "", attrs = "") {
   const lang = normalizeLanguage(language);
