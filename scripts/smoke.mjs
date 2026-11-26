@@ -449,6 +449,24 @@ async function main() {
       JSON.stringify((movedList.posts || []).map((entry) => entry.id))
     );
 
+    const plan = await post("/api/workspace/publish-commands", { id: movedRel });
+    const planJson = await plan.json().catch(() => ({}));
+    check(
+      "a connected post gets publish commands",
+      plan.status === 200 && planJson.commands?.some((command) => command.startsWith("git push")),
+      JSON.stringify(planJson)
+    );
+    check(
+      "the publish commands commit the post by name",
+      planJson.commands?.some((command) => command.includes("git commit -m") && command.includes("Pages move")),
+      JSON.stringify(planJson.commands)
+    );
+    check(
+      "the publish commands include the site's build step",
+      planJson.commands?.includes("jekyll build"),
+      JSON.stringify(planJson.commands)
+    );
+
     const moveNotePath = "Move to Pages/Note.md";
     const moveNoteDir = path.join(dataDir, "data", "notes", "Move to Pages");
     await mkdir(path.join(moveNoteDir, "assets"), { recursive: true });

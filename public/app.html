@@ -127,6 +127,7 @@
             <a id="openPost" href="#" target="_blank" rel="noopener">Open live page ↗</a>
             <button id="pinBtn" type="button">Pin to top</button>
             <button id="unpublishBtn" type="button">Move back to drafts</button>
+            <button id="publishSiteBtn" type="button" hidden>Publish to Pages…</button>
             <hr>
             <button id="shortcutsBtn" type="button">Keyboard shortcuts</button>
             <button id="deleteBtn" type="button" class="danger">Delete post…</button>
@@ -1027,6 +1028,40 @@
   </div>
 </div>
 
+<!-- Publish to GitHub Pages commands -->
+<div class="modal-backdrop" id="publishModal" hidden>
+  <div class="modal remove-modal" role="dialog" aria-modal="true" aria-labelledby="publishTitle">
+    <div class="modal-head">
+      <div class="modal-title-wrap">
+        <span class="modal-kicker">GitHub Pages</span>
+        <h2 class="modal-title" id="publishTitle">Publish to Pages</h2>
+      </div>
+      <button class="modal-close" id="publishClose" type="button" aria-label="Close dialog">✕</button>
+    </div>
+
+    <div class="modal-body">
+      <p class="modal-desc" id="publishSummary"></p>
+
+      <div class="remove-steps">
+        <h3>Publish the page</h3>
+        <p>
+          The studio wrote the source file and its media; it does not run Git or a build for the
+          connected site. Run these commands in the site repository.
+        </p>
+        <pre class="command-block" id="publishCommands"></pre>
+      </div>
+
+      <p class="remove-note" id="publishNote"></p>
+    </div>
+
+    <div class="modal-foot">
+      <button class="btn" id="publishCopyBtn" type="button">Copy commands</button>
+      <a class="btn" id="publishOpenBtn" href="#" target="_blank" rel="noopener" hidden>Open page ↗</a>
+      <button class="btn btn-primary" id="publishDoneBtn" type="button">Done</button>
+    </div>
+  </div>
+</div>
+
 <!-- Import files modal -->
 <div class="modal-backdrop" id="importModal" hidden>
   <div class="modal note-modal" role="dialog" aria-modal="true" aria-labelledby="importModalTitle">
@@ -1169,6 +1204,6 @@
   </div>
 </div>
 
-<script src="/studio.js?v=20261127c" type="module"></script>
+<script src="/studio.js?v=20261127d" type="module"></script>
 </body>
 </html>

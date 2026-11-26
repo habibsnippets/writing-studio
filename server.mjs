@@ -34,7 +34,7 @@ import {
   resolveSiteAsset,
   workspaceSummary,
 } from "./lib/site-workspace.mjs";
-import { archiveAndRemoveSitePost } from "./lib/site-archive.mjs";
+import { archiveAndRemoveSitePost, sitePublishPlan } from "./lib/site-archive.mjs";
 import {
   ensureLocalPostDir,
   findLocalBody,
@@ -441,6 +441,18 @@ async function api(req, res, url) {
       return send(res, 200, data);
     } catch (err) {
       return send(res, err.code || 500, { error: err.message, archive: err.archive || null });
+    }
+  }
+
+  /* The exact commands that publish a connected post. The studio never
+     runs Git or a build for the site itself. */
+  if (req.method === "POST" && route === "workspace/publish-commands") {
+    try {
+      const { id } = await json(req);
+      const workspace = await readWorkspace();
+      return send(res, 200, await sitePublishPlan(workspace, id));
+    } catch (err) {
+      return send(res, err.code || 500, { error: err.message });
     }
   }
 

@@ -67,6 +67,15 @@ const el = {
   removeOpenBtn: $("removeOpenBtn"),
   removeDoneBtn: $("removeDoneBtn"),
   removeClose: $("removeClose"),
+  publishSiteBtn: $("publishSiteBtn"),
+  publishModal: $("publishModal"),
+  publishSummary: $("publishSummary"),
+  publishCommands: $("publishCommands"),
+  publishNote: $("publishNote"),
+  publishCopyBtn: $("publishCopyBtn"),
+  publishOpenBtn: $("publishOpenBtn"),
+  publishDoneBtn: $("publishDoneBtn"),
+  publishClose: $("publishClose"),
   slug: $("slug"),
   date: $("date"),
   desc: $("desc"),
@@ -897,6 +906,9 @@ function applySourceChrome() {
   el.publishBtn.hidden = !isLocal;
   el.pinBtn.hidden = !isLocal;
   el.unpublishBtn.hidden = !isLocal;
+  /* A connected post is already saved; publishing it is the manual the
+     dialog spells out. New, unsaved Pages posts have nothing to publish. */
+  el.publishSiteBtn.hidden = !(isSite && state.meta);
   el.deleteBtn.hidden = !source || (isSite && !state.meta);
   el.openPost.hidden = isNote || !source;
   el.menuBtn.hidden = !source || (isSite && !state.meta);
@@ -2044,6 +2056,36 @@ function showRemoveResult(data) {
   el.removeModal.hidden = false;
 }
 
+/* --- publish a connected Pages post ------------------------ */
+
+let publishPlan = null;
+
+async function openPublishPlan() {
+  closeMenu();
+  if (state.source !== "site" || !state.meta?.id) return;
+
+  try {
+    const data = await postJson("/api/workspace/publish-commands", { id: state.meta.id });
+    publishPlan = data;
+    el.publishSummary.innerHTML =
+      `<strong>${escapeHtml(data.title || "This post")}</strong> is saved in <code>${escapeHtml(data.path || "")}</code>` +
+      `${data.repoName ? ` in <code>${escapeHtml(data.repoName)}</code>` : ""}.`;
+    el.publishCommands.textContent = (data.commands || []).join("\n");
+    el.publishNote.textContent = data.build?.command
+      ? `A build step was detected (${data.build.source}), so the commands rebuild the site before committing. GitHub Pages serves the pushed result.`
+      : "No build step was detected: a plain static site is live as soon as the push lands. The studio did not run these commands.";
+    el.publishOpenBtn.hidden = !data.url;
+    if (data.url) el.publishOpenBtn.href = data.url;
+    el.publishModal.hidden = false;
+  } catch (err) {
+    showBanner("error", `<strong>Could not prepare the publish commands.</strong> ${escapeHtml(err.message)}`);
+  }
+}
+
+function closePublishModal() {
+  el.publishModal.hidden = true;
+}
+
 function closeRemoveModal() {
   el.removeModal.hidden = true;
   /* A local HTML archive previews through an iframe. If the result
@@ -2407,6 +2449,16 @@ el.removeCopyBtn.addEventListener("click", () => copy((state.removal?.commands |
 el.removeOpenBtn.addEventListener("click", openRemovalCopy);
 el.removeModal.addEventListener("click", (event) => {
   if (event.target === el.removeModal) closeRemoveModal();
+});
+
+el.publishSiteBtn.addEventListener("click", openPublishPlan);
+el.publishClose.addEventListener("click", closePublishModal);
+el.publishDoneBtn.addEventListener("click", closePublishModal);
+el.publishCopyBtn.addEventListener("click", () =>
+  copy((publishPlan?.commands || []).join("\n"))
+);
+el.publishModal.addEventListener("click", (event) => {
+  if (event.target === el.publishModal) closePublishModal();
 });
 
 function openMenu() {
@@ -3343,6 +3395,7 @@ document.addEventListener("keydown", (event) => {
     else if (!el.sectionModal.hidden) closeSectionPicker();
     else if (!el.siteModal.hidden) closeSiteModal();
     else if (!el.removeModal.hidden) closeRemoveModal();
+    else if (!el.publishModal.hidden) closePublishModal();
     else if (!el.aiModal.hidden) closeAiModal();
     return;
   }

@@ -402,12 +402,17 @@ Once connected:
 - Imported `.html` posts (for example a Bearblog archive) are listed and previewable, but they are **read-only**. Edit those files directly in your editor; the studio will not rewrite them. They can still be removed with **Remove from Pages…**, which archives the raw HTML locally.
 - Generated output such as `writing/<slug>/index.html` is ignored during scanning. Only source files in the confirmed sections are read or written.
 - The studio **never runs Git, a build, a commit, or a push** for the connected site. Publish, Pin, and Unpublish are hidden in connected mode; the menu's delete action becomes **Remove from Pages…**.
+- The **⋯** menu on a connected post offers **Publish to Pages…**, which shows the exact commands that publish it: change into the repo, run the site's detected build step (if any), then `git status`, `git add -A`, `git commit` and `git push`. Copy them with one click — the studio still does not run them.
 - Private notes stay in `data/notes/` and remain in their own sidebar group. They are never listed as connected-site writing, never scanned from the Pages repo, and never written into it.
 - Existing frontmatter and body content are preserved. Only the fields the studio understands (title, date, description, draft state) are updated.
 
 The connection is stored in `data/workspace.json`, outside the Pages repository and ignored by Git. The scanner understands Jekyll / GitHub Pages, Hugo, Astro, Eleventy, Next.js, Nuxt, Gatsby, Docusaurus, VitePress, MkDocs, and plain static sites.
 
 Path handling is deliberately OS-agnostic: every repo-relative key is stored with forward slashes, containment checks use `path.relative` (so Windows' case-insensitive drive letters cannot be escaped), symlinked folders are skipped while scanning, and no shell command is ever run. On Windows, keep the site folder on a local drive rather than inside OneDrive's on-demand placeholders, which can block reads.
+
+### Publishing a connected post
+
+A saved Pages post is already written into the repo; publishing means building (if the site has a build step) and pushing. Open the post and choose **⋯ → Publish to Pages…**. The dialog lists the exact commands for that repository, with a **Copy commands** button and a link to the live page when the studio knows its URL. Nothing is executed for you.
 
 ### Moving writing into a connected Pages site
 
