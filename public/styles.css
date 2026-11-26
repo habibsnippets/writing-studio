@@ -2006,6 +2006,70 @@ body.is-preview .post-main {
   color: var(--fg-dim);
 }
 
+/* Fenced blocks carry their language and keep every line exactly as
+   written, in the preview and on the published page. */
+.prose .code-block {
+  margin: 1.7em 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-soft);
+}
+
+.prose .code-block-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 15px;
+  border-bottom: 1px solid var(--line);
+  background: var(--wash);
+  color: var(--fg-faint);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.13em;
+  text-transform: uppercase;
+}
+.prose .code-block-head::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--teal);
+}
+
+.prose .code-block pre {
+  margin: 0;
+  padding: 15px 17px;
+  overflow-x: auto;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.prose .code-block pre code {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--fg);
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre;
+}
+
+.code-block .tok-com { color: var(--fg-faint); font-style: italic; }
+.code-block .tok-str { color: var(--teal); }
+.code-block .tok-num { color: var(--amber); }
+.code-block .tok-kw { color: var(--violet); font-weight: 600; }
+.code-block .tok-fn { color: var(--sky); }
+.code-block .tok-bool { color: var(--amber); font-weight: 600; }
+.code-block .tok-prop { color: var(--sky); }
+
 /* Wide tables scroll rather than push the page sideways. */
 .table-wrap {
   margin: 1.7em 0;

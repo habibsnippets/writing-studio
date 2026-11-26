@@ -556,6 +556,69 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
   line-height: 1.62;
 }
 
+/* A fenced block with its language. The header fixes the biggest papercut:
+   a pasted snippet used to fold into one long line. */
+.preview .code-block {
+  margin: 0 0 1.1em;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-soft);
+}
+
+.preview .code-block-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 13px;
+  border-bottom: 1px solid var(--line);
+  background: var(--wash);
+  color: var(--fg-faint);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.preview .code-block-head::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--teal);
+}
+
+.preview .code-block pre {
+  margin: 0;
+  padding: 14px 16px;
+  overflow-x: auto;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  font-family: var(--mono);
+  font-size: 12.5px;
+  line-height: 1.7;
+  white-space: pre;
+  tab-size: 2;
+}
+
+.preview .code-block pre code {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--fg);
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre;
+}
+
+.code-block .tok-com { color: var(--fg-faint); font-style: italic; }
+.code-block .tok-str { color: var(--teal); }
+.code-block .tok-num { color: var(--amber); }
+.code-block .tok-kw { color: var(--violet); font-weight: 600; }
+.code-block .tok-fn { color: var(--sky); }
+.code-block .tok-bool { color: var(--amber); font-weight: 600; }
+.code-block .tok-prop { color: var(--sky); }
+
 .preview ul,
 .preview ol { margin: 0 0 1em; padding-left: 1.35em; }
 .preview li { margin: 0.22em 0; }

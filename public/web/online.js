@@ -9,6 +9,13 @@
 import { mountCanvas } from "./canvas.js?v=20261124j";
 import { initPadLink } from "./pad-link.js?v=20261124j";
 import { mathFromClipboard } from "../math-paste.js?v=20261122";
+import {
+  detectLanguage,
+  insideFence,
+  isCodeSnippet,
+  languageLabel,
+  renderCodeBlock,
+} from "../code-highlight.js?v=20261126";
 import { kvGet, kvSet } from "./store.js";
 
 /* --- dom ---------------------------------------------------- */
@@ -252,13 +259,16 @@ function renderMarkdown(source, imageUrl = (url) => url, baseLine = 0) {
       continue;
     }
 
-    const fence = line.match(/^\s*```+\s*([\w-]*)\s*$/);
+    const fence = line.match(/^\s*(`{3,}|~{3,})\s*([^\s`]*)/);
     if (fence) {
+      const marker = fence[1];
+      const char = marker[0] === "`" ? "`" : "~";
+      const close = new RegExp(`^\\s*${char}{${marker.length},}\\s*$`);
       const code = [];
       i += 1;
-      while (i < lines.length && !/^\s*```+\s*$/.test(lines[i])) code.push(lines[i++]);
+      while (i < lines.length && !close.test(lines[i])) code.push(lines[i++]);
       i += 1;
-      out.push(`<pre${lineAttr}><code>${escapeHtml(code.join("\n"))}</code></pre>`);
+      out.push(renderCodeBlock(code.join("\n"), fence[2], lineAttr));
       continue;
     }
 
@@ -1134,7 +1144,20 @@ const commands = {
   ul: () => prefixLine("- "),
   ol: () => prefixLine("1. "),
   quote: () => prefixLine("> "),
-  codeblock: () => block("```python\n\n```", 12),
+  codeblock: () => {
+    const start = noteBody.selectionStart;
+    const end = noteBody.selectionEnd;
+    const selected = noteBody.value.slice(start, end);
+    if (selected.trim()) {
+      const lang = detectLanguage(selected);
+      const body = selected.replace(/\s+$/, "");
+      block(`\`\`\`${lang}\n${body}\n\`\`\`\n\n`);
+      return;
+    }
+    /* An empty fence: the caret sits after the backticks so a language can
+       be typed straight in. */
+    block("```\n\n```", 3);
+  },
   table: () => block("| Column | Column |\n| --- | --- |\n| cell | cell |", 30),
   hr: () => block("---"),
 };
@@ -1211,14 +1234,31 @@ noteBody.addEventListener("paste", async (event) => {
   if (!note) return;
   const file = imageFromClipboard(event.clipboardData);
   const inlineSvg = file ? "" : inlineSvgFromPaste(event.clipboardData);
-  const mathMd = file || inlineSvg ? "" : mathFromClipboard(event.clipboardData);
-  if (!file && !inlineSvg && !mathMd) return;
+  const plainText = file || inlineSvg ? "" : (event.clipboardData?.getData("text/plain") || "");
+  /* A copied snippet becomes a real fenced block, with its language, instead
+     of a paragraph that collapses onto one line. */
+  const codeText = !file && !inlineSvg && isCodeSnippet(plainText)
+    && !insideFence(noteBody.value, noteBody.selectionStart)
+    ? plainText
+    : "";
+  const mathMd = file || inlineSvg || codeText ? "" : mathFromClipboard(event.clipboardData);
+  if (!file && !inlineSvg && !codeText && !mathMd) return;
 
   event.preventDefault();
   const start = noteBody.selectionStart;
   const end = noteBody.selectionEnd;
   const before = noteBody.value.slice(0, start);
   const lead = !before ? "" : before.endsWith("\n\n") ? "" : before.endsWith("\n") ? "\n" : "\n\n";
+
+  if (codeText) {
+    const lang = detectLanguage(codeText);
+    const body = String(codeText).replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+    noteBody.setRangeText(`${lead}\`\`\`${lang}\n${body}\n\`\`\`\n\n`, start, end, "end");
+    noteBody.dispatchEvent(new Event("input", { bubbles: true }));
+    noteBody.focus();
+    toast(lang ? `Code pasted · ${languageLabel(lang)}` : "Code pasted as a code block");
+    return;
+  }
 
   if (mathMd) {
     noteBody.setRangeText(mathMd.includes("\n\n") ? `${lead}${mathMd}\n\n` : mathMd, start, end, "end");

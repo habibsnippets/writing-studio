@@ -9,6 +9,12 @@
 import { mountCanvas } from "./canvas.js?v=20261124j";
 import { initPadLink } from "./web/pad-link.js?v=20261124j";
 import { mathFromClipboard } from "./math-paste.js";
+import {
+  detectLanguage,
+  insideFence,
+  isCodeSnippet,
+  languageLabel,
+} from "./code-highlight.js?v=20261126";
 
 const $ = (id) => document.getElementById(id);
 
@@ -1657,7 +1663,20 @@ const commands = {
   ul: () => prefixLine("- "),
   ol: () => prefixLine("1. "),
   quote: () => prefixLine("> "),
-  codeblock: () => block("```python\n\n```", 12),
+  codeblock: () => {
+    const start = el.editor.selectionStart;
+    const end = el.editor.selectionEnd;
+    const selected = el.editor.value.slice(start, end);
+    if (selected.trim()) {
+      const lang = detectLanguage(selected);
+      const body = selected.replace(/\s+$/, "");
+      block(`\`\`\`${lang}\n${body}\n\`\`\`\n\n`);
+      return;
+    }
+    /* An empty fence: the caret sits after the backticks so a language can
+       be typed straight in. */
+    block("```\n\n```", 3);
+  },
   table: () => block("| Column | Column |\n| --- | --- |\n| cell | cell |", 30),
   hr: () => block("---"),
 };
@@ -1802,6 +1821,18 @@ el.editor.addEventListener("paste", (event) => {
   if (inlineSvg) {
     event.preventDefault();
     insertSvgData(inlineSvg);
+    return;
+  }
+
+  /* A copied snippet becomes a real fenced block, with its language, instead
+     of a paragraph that collapses onto one line. */
+  const pastedText = event.clipboardData?.getData("text/plain") || "";
+  if (isCodeSnippet(pastedText) && !insideFence(el.editor.value, el.editor.selectionStart)) {
+    event.preventDefault();
+    const lang = detectLanguage(pastedText);
+    const body = pastedText.replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+    block(`\`\`\`${lang}\n${body}\n\`\`\`\n\n`);
+    toast(lang ? `Code pasted · ${languageLabel(lang)}` : "Code pasted as a code block");
     return;
   }
 
