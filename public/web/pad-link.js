@@ -85,15 +85,10 @@ function newCode() {
   return code;
 }
 
-function padUrl(code) {
-  const theme = currentTheme();
-  return `${location.origin}/pad?theme=${theme}#${code}`;
-}
-
 const SVG_CLOSE = '<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>';
 const SVG_TABLET = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.2" y="3.2" width="17.6" height="17.6" rx="3.4"/><path d="M8.4 11.4v4.2M15.6 8.4v7.2M11.2 12.8v2.8M13.8 10.2v5.4"/></svg>';
 
-export function initPadLink({ canvasApi, surface, notify }) {
+export function initPadLink({ canvasApi, surface, notify, remotePadUrl = "" } = {}) {
   if (!canvasApi?.pad || !surface || surface.dataset.padLink === "on") return;
   surface.dataset.padLink = "on";
 
@@ -189,7 +184,22 @@ export function initPadLink({ canvasApi, surface, notify }) {
   };
 
   const localPreview = ["localhost", "127.0.0.1", "::1", "[::1]"].includes(location.hostname);
-  ui.localNote.hidden = !localPreview;
+  /* The desktop app is served from loopback, which a tablet cannot open.
+     Use the hosted pad page for pairing there; strokes still come straight
+     back to this app over WebRTC. */
+  const remotePad = String(remotePadUrl || "").replace(/\/+$/, "");
+
+  function padHref() {
+    const base = localPreview && remotePad ? remotePad : `${location.origin}/pad`;
+    return `${base}?theme=${encodeURIComponent(currentTheme())}#${session.code}`;
+  }
+
+  if (localPreview) {
+    ui.localNote.hidden = false;
+    ui.localNote.textContent = remotePad
+      ? "This desktop studio is on localhost, so the QR opens the online pad page instead. The tablet still connects directly to this studio — keep the app open. Both devices need an internet connection for pairing."
+      : "This studio is open on localhost, so the tablet cannot reach this address. Open the online studio on your tablet-reachable address, then scan again.";
+  }
 
   function setStatus(kind, text = STATUS[kind]) {
     session.status = kind;
@@ -223,7 +233,7 @@ export function initPadLink({ canvasApi, surface, notify }) {
   async function drawQr(url) {
     try {
       const qrcode = await loadQr();
-      if (session.disposed || padUrl(session.code) !== url) return;
+      if (session.disposed || padHref() !== url) return;
       const qr = qrcode(0, "M");
       qr.addData(url);
       qr.make();
@@ -234,16 +244,18 @@ export function initPadLink({ canvasApi, surface, notify }) {
         alt: "Scan to open the writing pad",
       });
     } catch {
-      if (!session.disposed && padUrl(session.code) === url) {
+      if (!session.disposed && padHref() === url) {
         ui.qr.textContent = "QR unavailable — enter the code instead";
       }
     }
   }
 
   function updatePairingDetails() {
-    const url = padUrl(session.code);
+    const url = padHref();
     ui.code.textContent = session.code;
-    ui.url.textContent = `${location.host}/pad`;
+    ui.url.textContent = localPreview && remotePad
+      ? remotePad.replace(/^https?:\/\//i, "")
+      : `${location.host}/pad`;
     ui.open.href = url;
     drawQr(url);
   }
@@ -420,7 +432,7 @@ export function initPadLink({ canvasApi, surface, notify }) {
   });
 
   ui.copy.addEventListener("click", async () => {
-    const url = padUrl(session.code);
+    const url = padHref();
     try {
       await navigator.clipboard.writeText(url);
       notify?.("Pad link copied");

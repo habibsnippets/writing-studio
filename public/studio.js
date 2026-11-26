@@ -6,7 +6,8 @@
    shows what came back.
    ============================================================ */
 
-import { mountCanvas } from "./canvas.js";
+import { mountCanvas } from "./canvas.js?v=20261124j";
+import { initPadLink } from "./web/pad-link.js?v=20261124j";
 import { mathFromClipboard } from "./math-paste.js";
 
 const $ = (id) => document.getElementById(id);
@@ -241,6 +242,16 @@ const canvasStudio = mountCanvas({
   notify: toast,
   getAiConfig,
   openAiSettings: openAiModal,
+});
+
+/* The desktop studio is served from localhost, which a tablet cannot reach.
+   Pair through the hosted pad page; the drawing itself still arrives here
+   directly over WebRTC. */
+initPadLink({
+  canvasApi: canvasStudio,
+  surface: el.drawSurface,
+  notify: toast,
+  remotePadUrl: "https://writingstudio.in/pad",
 });
 
 /* --- tiny helpers ----------------------------------------- */

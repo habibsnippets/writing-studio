@@ -25,7 +25,7 @@
 <link rel="preload" href="/fonts/Virgil.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/vendor/katex/katex.min.css">
 <link rel="stylesheet" href="/studio.css">
-<link rel="stylesheet" href="/canvas.css">
+<link rel="stylesheet" href="/canvas.css?v=20261124j">
 <link rel="stylesheet" href="/stickers.css">
 </head>
 <body>
@@ -511,6 +511,7 @@
             <canvas id="drawCanvas" tabindex="0" aria-label="Diagram drawing canvas"></canvas>
             <canvas id="drawFlow" class="draw-flow" aria-hidden="true"></canvas>
             <canvas id="drawLaser" class="draw-laser" aria-hidden="true"></canvas>
+            <canvas id="drawPadInk" aria-hidden="true"></canvas>
             <canvas id="drawPadCursor" class="draw-pad-cursor" aria-hidden="true"></canvas>
 
             <div class="draw-empty" id="drawEmpty">
@@ -1168,6 +1169,6 @@
   </div>
 </div>
 
-<script src="/studio.js" type="module"></script>
+<script src="/studio.js?v=20261124j" type="module"></script>
 </body>
 </html>
