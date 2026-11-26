@@ -1090,6 +1090,31 @@ noteBody.addEventListener("input", () => {
   renderList();
 });
 
+/* Tab indents instead of leaving the field. A selection keeps its text: every
+   touched line gains two leading spaces rather than being replaced. */
+function indentWithTab(field) {
+  const { selectionStart: start, selectionEnd: end, value } = field;
+  if (start === end) {
+    field.setRangeText("  ", start, end, "end");
+    return;
+  }
+  const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+  let blockEnd = end;
+  if (value[blockEnd - 1] === "\n") blockEnd -= 1;
+  const block = value.slice(lineStart, blockEnd);
+  const indented = block.replace(/^/gm, "  ");
+  field.setRangeText(indented, lineStart, blockEnd, "end");
+  field.selectionStart = lineStart;
+  field.selectionEnd = lineStart + indented.length;
+}
+
+noteBody.addEventListener("keydown", (event) => {
+  if (event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
+  event.preventDefault();
+  indentWithTab(noteBody);
+  noteBody.dispatchEvent(new Event("input", { bubbles: true }));
+});
+
 /* --- formatting toolbar ------------------------------------- */
 
 function insert(text, selectFrom, selectTo) {

@@ -1557,12 +1557,28 @@ el.editor.addEventListener("input", () => {
   markPreviewStale();
 });
 
-/* Tab indents instead of leaving the field. */
+/* Tab indents instead of leaving the field. A selection keeps its text: every
+   touched line gains two leading spaces rather than being replaced. */
+function indentWithTab(field) {
+  const { selectionStart: start, selectionEnd: end, value } = field;
+  if (start === end) {
+    field.setRangeText("  ", start, end, "end");
+    return;
+  }
+  const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+  let blockEnd = end;
+  if (value[blockEnd - 1] === "\n") blockEnd -= 1;
+  const block = value.slice(lineStart, blockEnd);
+  const indented = block.replace(/^/gm, "  ");
+  field.setRangeText(indented, lineStart, blockEnd, "end");
+  field.selectionStart = lineStart;
+  field.selectionEnd = lineStart + indented.length;
+}
+
 el.editor.addEventListener("keydown", (event) => {
-  if (event.key !== "Tab") return;
+  if (event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
   event.preventDefault();
-  const { selectionStart: start, selectionEnd: end } = el.editor;
-  el.editor.setRangeText("  ", start, end, "end");
+  indentWithTab(el.editor);
   el.editor.dispatchEvent(new Event("input"));
 });
 
