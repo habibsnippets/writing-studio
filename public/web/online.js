@@ -599,24 +599,89 @@ function nextPreviewLine(block) {
   return next;
 }
 
+/* Where the click landed inside the rendered block: which visual line it is
+   and the text that sits before the caret on that line. Paragraphs keep the
+   source's line breaks as <br> while a code block keeps them as newlines in
+   <pre>, so both are counted the same way here. */
+function previewCaretLine(block, caret) {
+  const node = caret?.node;
+  if (!node || node.nodeType !== Node.TEXT_NODE || !block.contains(node)) return null;
+
+  const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+  let line = 0;
+  let before = "";
+  let current;
+  while ((current = walker.nextNode())) {
+    if (current.nodeType === Node.ELEMENT_NODE) {
+      if (current.tagName === "BR") {
+        line += 1;
+        before = "";
+      }
+      continue;
+    }
+    const value = current.nodeValue || "";
+    if (current === node) {
+      before += value.slice(0, Math.max(0, Math.min(caret.offset, value.length)));
+      return { line, before };
+    }
+    const breaks = value.split("\n").length - 1;
+    if (breaks) {
+      line += breaks;
+      before = value.slice(value.lastIndexOf("\n") + 1);
+    } else {
+      before += value;
+    }
+  }
+  return null;
+}
+
+/* Table rows are source lines of their own: header, separator, then rows. */
+function previewSourceRow(block, target) {
+  const row = target.closest?.("tr");
+  if (!row || !block.contains(row) || row.parentElement?.tagName !== "TBODY") return -1;
+  return [...block.querySelectorAll("tbody tr")].indexOf(row);
+}
+
 /* A paragraph keeps the source's line breaks as <br>, so the clicked
    visual line maps straight back to its line in the editor. */
-function previewSourceLine(block, startLine, x, y, totalLines) {
-  const caret = caretAtPoint(x, y);
-  const node = caret?.node;
-  if (!node || node.nodeType !== Node.TEXT_NODE || !block.contains(node)) return startLine;
-  /* Code keeps its newlines inside <pre>, not as <br>. */
-  if (block.querySelector("pre")) return startLine;
-
-  const range = document.createRange();
-  try {
-    range.setStart(block, 0);
-    range.setEnd(node, Math.min(caret.offset, (node.nodeValue || "").length));
-  } catch {
-    return startLine;
+function previewSourceLine(block, startLine, caret, target, limit) {
+  /* A fence's language label is not source text; its code starts on the
+     line after the fence. */
+  if (block.querySelector("pre")) {
+    if (target.closest?.(".code-block-head")) return Math.min(limit, startLine + 1);
+    const caretLine = previewCaretLine(block, caret);
+    return Math.min(limit, startLine + 1 + (caretLine?.line ?? 0));
   }
-  const breaks = range.cloneContents().querySelectorAll("br").length;
-  return Math.min(totalLines - 1, startLine + breaks);
+
+  const row = previewSourceRow(block, target);
+  if (row >= 0) return Math.min(limit, startLine + 2 + row);
+
+  const caretLine = previewCaretLine(block, caret);
+  return Math.min(limit, startLine + (caretLine?.line ?? 0));
+}
+
+const WORD_CHAR = /[\p{L}\p{N}_'-]/u;
+
+/* How many times the clicked word already appeared before the caret on the
+   clicked line. A repeated word must land on the occurrence that was
+   clicked, not on the first one in the paragraph. */
+function wordOrdinal(before, word) {
+  if (!word || !before) return 0;
+  let start = before.length;
+  while (start > 0 && WORD_CHAR.test(before[start - 1])) start -= 1;
+  return before.slice(0, start).split(word).length - 1;
+}
+
+/* Offset of the wanted occurrence of `word` inside one source line, or -1. */
+function wordOffsetIn(line, word, ordinal) {
+  let from = 0;
+  for (let n = 0; n <= ordinal; n += 1) {
+    const at = line.indexOf(word, from);
+    if (at < 0) return -1;
+    if (n === ordinal) return at;
+    from = at + word.length;
+  }
+  return -1;
 }
 
 function previewSourceOffset(target, x, y) {
@@ -640,17 +705,23 @@ function previewSourceOffset(target, x, y) {
   const nextLine = nextPreviewLine(block);
   const end = Number.isFinite(nextLine) && nextLine < starts.length ? starts[nextLine] : text.length;
 
-  const line = previewSourceLine(block, startLine, x, y, lines.length);
+  /* The clicked line stays inside the block that produced it. */
+  const limit = Number.isFinite(nextLine) ? Math.min(lines.length - 1, nextLine - 1) : lines.length - 1;
+  const caret = caretAtPoint(x, y);
+  const line = previewSourceLine(block, startLine, caret, target, limit);
   const lineStart = starts[line];
   const lineEnd = lineStart + lines[line].length;
 
   /* The exact word saves a jump to the top of a long paragraph. Look on the
-     clicked line first: the same word often appears earlier in the block. */
+     clicked line first, at the occurrence that was actually clicked. */
   const word = wordAtPreviewPoint(x, y, block);
   if (word) {
-    const local = text.slice(lineStart, lineEnd).indexOf(word);
+    const ordinal = wordOrdinal(previewCaretLine(block, caret)?.before || "", word);
+    const local = wordOffsetIn(text.slice(lineStart, lineEnd), word, ordinal);
     if (local >= 0) return lineStart + local;
-    const wider = text.slice(start, end).indexOf(word);
+    const first = wordOffsetIn(text.slice(lineStart, lineEnd), word, 0);
+    if (first >= 0) return lineStart + first;
+    const wider = wordOffsetIn(text.slice(start, end), word, 0);
     if (wider >= 0) return start + wider;
   }
   return lineStart;
@@ -679,9 +750,17 @@ function flashEditorLine(topInEditor, lineHeight) {
   sourceFlashEl.classList.add("is-on");
 }
 
+let lastJump = { offset: -1, at: 0 };
+
 function jumpNoteBodyToOffset(offset) {
   const text = noteBody.value;
   const caret = Math.max(0, Math.min(text.length, offset));
+
+  /* A double click also fires its own event, so the same jump would run
+     twice; the second one only restarts the flash. */
+  const now = performance.now();
+  if (offset === lastJump.offset && now - lastJump.at < 350) return;
+  lastJump = { offset, at: now };
 
   /* A mouse gets a real caret; a touch reader keeps the keyboard closed, so
      tapping the preview never pops up the editor on a phone. */
@@ -696,7 +775,7 @@ function jumpNoteBodyToOffset(offset) {
   flashEditorLine(padTop + line * lineHeight - noteBody.scrollTop, lineHeight);
 }
 
-preview.addEventListener("click", (event) => {
+function onPreviewClick(event) {
   if (previewFocusOn) return;
   if (ann.tool !== "pointer") return;
   if (event.defaultPrevented || event.button !== 0) return;
@@ -712,7 +791,12 @@ preview.addEventListener("click", (event) => {
 
   const offset = previewSourceOffset(target, event.clientX, event.clientY);
   if (offset >= 0) jumpNoteBodyToOffset(offset);
-});
+}
+
+/* Both events are handled: a double click fires two clicks plus a dblclick,
+   and a pen or trackpad sometimes reports only the dblclick. */
+preview.addEventListener("click", onPreviewClick);
+preview.addEventListener("dblclick", onPreviewClick);
 
 /* --- fullscreen preview ------------------------------------- */
 
