@@ -4933,6 +4933,42 @@ function initSiteConnect() {
   });
 }
 
+/* --- session lifecycle ------------------------------------- */
+
+/* The server only exists for this page. Registering the window lets it
+   shut itself down (after a short grace for reloads) once the app is
+   closed, so no node process is left holding the port. */
+const SESSION_ID =
+  window.crypto?.randomUUID?.() || `studio-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+
+function postSession(path, { beacon = false } = {}) {
+  const payload = JSON.stringify({ id: SESSION_ID });
+  if (beacon && navigator.sendBeacon) {
+    try {
+      navigator.sendBeacon(path, new Blob([payload], { type: "application/json" }));
+      return;
+    } catch {
+      /* fall through to fetch */
+    }
+  }
+  try {
+    fetch(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: payload,
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    /* the server is already gone */
+  }
+}
+
+postSession("/api/session/start");
+window.addEventListener("pagehide", (event) => {
+  /* A page parked in the back/forward cache is still open. */
+  if (!event.persisted) postSession("/api/session/end", { beacon: true });
+});
+
 /* --- boot -------------------------------------------------- */
 
 (async function boot() {

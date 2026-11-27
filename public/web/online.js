@@ -8,7 +8,7 @@
 
 import { mountCanvas } from "./canvas.js?v=20261124j";
 import { initPadLink } from "./pad-link.js?v=20261124j";
-import { mathFromClipboard } from "../math-paste.js?v=20261122";
+import { mathFromClipboard } from "../math-paste.js?v=20261127";
 import {
   detectLanguage,
   insideFence,

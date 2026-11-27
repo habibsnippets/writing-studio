@@ -102,6 +102,74 @@ const PUBLIC = PUBLIC_DIR;
 const DEFAULT_PORT = Number(process.env.PORT) || 4321;
 const HOST = "127.0.0.1";
 
+/* The server exists for the studio page. When the last page goes away it
+   waits this long (a reload re-registers well inside it) and then stops,
+   so closing the app never leaves a node process holding the port.
+   0 disables the self-stop and keeps the printed URL available. */
+const rawSessionGrace = String(process.env.WRITING_STUDIO_SESSION_GRACE ?? "").trim();
+const SESSION_GRACE_MS =
+  rawSessionGrace === "" ? 30_000 : Math.max(0, Number(rawSessionGrace) || 0);
+
+const studioSessions = new Set();
+let sessionExitTimer = null;
+let appServer = null;
+
+/* Close the listening socket and drop keep-alive connections so a
+   signal or a session exit cannot hang on a browser that is still
+   connected. */
+export async function stopServer() {
+  const server = appServer;
+  appServer = null;
+  if (!server) return;
+  await new Promise((resolve) => {
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
+    try {
+      server.close(done);
+      server.closeAllConnections?.();
+    } catch {
+      done();
+    }
+    setTimeout(done, 2000).unref?.();
+  });
+}
+
+function scheduleSessionExit() {
+  if (SESSION_GRACE_MS <= 0 || sessionExitTimer) return;
+  sessionExitTimer = setTimeout(async () => {
+    sessionExitTimer = null;
+    if (studioSessions.size) return;
+    console.log("\n  Writing Studio stopped: the studio window was closed.\n");
+    await stopServer();
+    process.exit(0);
+  }, SESSION_GRACE_MS);
+  sessionExitTimer.unref?.();
+}
+
+/* Ctrl+C, a closed terminal (SIGHUP) and a plain `kill` all take the
+   node process down — and its port with it. */
+let shuttingDown = false;
+async function shutdownFromSignal() {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  await stopServer();
+  process.exit(0);
+}
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(signal, () => {
+    void shutdownFromSignal();
+  });
+}
+if (process.platform === "win32") {
+  process.on("SIGBREAK", () => {
+    void shutdownFromSignal();
+  });
+}
+
 /* --- Find pdfjs-dist location ----------------------------- */
 
 let pdfjsDistDir = null;
@@ -358,6 +426,30 @@ async function api(req, res, url) {
      with its own settings. */
   if (req.method === "GET" && route === "ping") {
     return send(res, 200, { app: "writing-studio", version: APP_VERSION, dataDir: DATA_DIR });
+  }
+
+  /* Studio page sessions: the server stops once no window is left. */
+  if (req.method === "POST" && (route === "session/start" || route === "session/end")) {
+    let id = "";
+    try {
+      ({ id = "" } = await json(req));
+    } catch {
+      id = "";
+    }
+    const key = String(id).slice(0, 80);
+    if (!key) return send(res, 400, { error: "Missing session id" });
+
+    if (route === "session/start") {
+      studioSessions.add(key);
+      if (sessionExitTimer) {
+        clearTimeout(sessionExitTimer);
+        sessionExitTimer = null;
+      }
+    } else {
+      studioSessions.delete(key);
+      if (!studioSessions.size) scheduleSessionExit();
+    }
+    return send(res, 200, { ok: true, sessions: studioSessions.size });
   }
 
   if (req.method === "GET" && route === "workspace") {
@@ -1433,6 +1525,8 @@ export async function startServer(port = DEFAULT_PORT, attempts = 10) {
       process.exit(1);
     }
   });
+
+  appServer = server;
 
   server.listen(port, HOST, async () => {
     const [posts, notes, workspace] = await Promise.all([readPosts(), listNotes(), readWorkspace()]);

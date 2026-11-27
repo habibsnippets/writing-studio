@@ -258,6 +258,180 @@ export function texFromMathHtml(html) {
     .join(found.every((item) => !item.display) ? " " : "\n\n");
 }
 
+/* --- mixed prose and maths ---------------------------------- */
+
+/* One rendered equation, however the page marked it up. The walk replaces
+   the whole container with its TeX because KaTeX writes the same maths
+   several times: hidden MathML, visible glyphs, and an annotation. */
+const MATH_CONTAINERS = [
+  ".katex", ".katex-display", "mjx-container", ".mwe-math-element",
+  "math", "[data-tex]", "[data-latex]", "img.tex", "img.latex", ".MathJax",
+].join(",");
+
+function isMathContainer(node) {
+  if (node.nodeType !== 1) return false;
+  if (node.matches?.(MATH_CONTAINERS)) return true;
+  return node.localName === "script" && /^math\/tex/i.test(node.getAttribute("type") || "");
+}
+
+function texForMathNode(node) {
+  if (!node) return null;
+  if (node.localName === "script") {
+    const tex = String(node.textContent || "").trim();
+    return tex ? { tex, display: /mode=display/i.test(node.getAttribute("type") || "") } : null;
+  }
+
+  /* MathJax 2 keeps the rendered glyphs in a span beside the source script.
+     The script is emitted on its own, so the duplicate span is dropped. */
+  if (node.matches?.(".MathJax") && node.localName !== "mjx-container") {
+    const siblings = [node.previousElementSibling, node.nextElementSibling];
+    if (siblings.some((sib) => sib?.localName === "script" && /^math\/tex/i.test(sib.getAttribute("type") || ""))) return null;
+  }
+
+  const math = node.localName === "math" ? node : node.querySelector?.("math") || null;
+  const display = displayOf(node, math) || !!node.matches?.(".mwe-math-element-block");
+
+  /* Our own previews tag the outer .katex span; KaTeX pages put the source
+     in the MathML annotation instead. */
+  const tagged = node.getAttribute?.("data-tex") || node.getAttribute?.("data-latex")
+    ? node
+    : node.querySelector?.("[data-tex], [data-latex]");
+  const taggedTex = tagged?.getAttribute?.("data-tex") || tagged?.getAttribute?.("data-latex");
+  if (taggedTex) return { tex: taggedTex.trim(), display };
+
+  let tex = "";
+  const annotation = node.querySelector?.('annotation[encoding="application/x-tex"], annotation[encoding="application/x-latex"]');
+  if (annotation) tex = annotation.textContent;
+  if (!tex && math) tex = math.getAttribute("alttext") || "";
+  if (!tex && node.localName === "img") {
+    const alt = (node.getAttribute("alt") || "").trim();
+    const styled = alt.match(/^\{\\(?:display|text)style\s+([\s\S]*)\}$/);
+    tex = styled ? styled[1] : alt;
+  }
+  if (!tex && math) tex = texNode(math);
+  if (!tex) {
+    const visible = node.querySelector?.(".katex-html")?.textContent || node.textContent || "";
+    const text = compact(visible);
+    if (text) tex = plainMathToTex(text) || `\\text{${escapeTexText(text)}}`;
+  }
+  tex = String(tex || "").trim();
+  return tex ? { tex, display } : null;
+}
+
+const BLOCK_TAGS = new Set([
+  "address", "article", "aside", "blockquote", "dd", "div", "dl", "dt", "figcaption",
+  "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hr", "li",
+  "main", "nav", "ol", "p", "section", "table", "tbody", "td", "tfoot", "th",
+  "thead", "tr", "ul",
+]);
+
+/* A paste from a chat answer or a rendered preview carries the prose *and*
+   the equations in its text/html. Rebuilding the whole thing as Markdown is
+   what keeps the explanation around the maths, instead of returning the
+   equations alone. */
+function markdownFromMathHtml(html) {
+  if (!html) return "";
+  let doc;
+  try {
+    doc = new DOMParser().parseFromString(html, "text/html");
+  } catch {
+    return "";
+  }
+  const body = doc.body || doc.documentElement;
+  if (!body) return "";
+
+  let out = "";
+  let maths = 0;
+
+  const append = (text) => {
+    if (!text) return;
+    let value = text.replace(/[ \t]+/g, " ");
+    if (!out || out.endsWith(" ") || out.endsWith("\n")) value = value.replace(/^ +/, "");
+    out += value;
+  };
+
+  const walk = (node) => {
+    for (const child of node.childNodes) {
+      if (child.nodeType === 3) {
+        append(child.nodeValue.replace(/\s+/g, " "));
+        continue;
+      }
+      if (child.nodeType !== 1) continue;
+      const tag = (child.localName || "").toLowerCase();
+      if (tag === "style" || tag === "noscript" || tag === "template") continue;
+
+      if (isMathContainer(child)) {
+        const math = texForMathNode(child);
+        if (!math) continue;
+        maths += 1;
+        append(math.display ? `\n\n$$${math.tex}$$\n\n` : `$${math.tex}$`);
+        continue;
+      }
+
+      if (tag === "br") {
+        append("\n");
+        continue;
+      }
+      if (tag === "img") continue;
+      if (tag === "pre") {
+        const text = String(child.textContent || "").replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+        if (text.trim()) append(`\n\n\`\`\`\n${text}\n\`\`\`\n\n`);
+        continue;
+      }
+      if (tag === "code" || tag === "kbd" || tag === "samp") {
+        const text = String(child.textContent || "").replace(/\s+/g, " ");
+        append(text.trim() && !text.includes("`") ? `\`${text}\`` : text);
+        continue;
+      }
+
+      const block = BLOCK_TAGS.has(tag);
+      if (block && out && !out.endsWith("\n")) append("\n");
+      if (tag === "li") append("- ");
+
+      if (tag === "strong" || tag === "b") {
+        append("**");
+        walk(child);
+        append("**");
+      } else if (tag === "em" || tag === "i") {
+        append("*");
+        walk(child);
+        append("*");
+      } else if (tag === "a") {
+        const start = out.length;
+        walk(child);
+        const href = (child.getAttribute("href") || "").trim();
+        const label = out.slice(start).trim();
+        if (/^https?:/i.test(href) && label && !label.includes("\n")) {
+          out = `${out.slice(0, start)}[${label}](${href})`;
+        }
+      } else {
+        walk(child);
+      }
+
+      if (block && out && !out.endsWith("\n")) append("\n");
+    }
+  };
+
+  walk(body);
+  if (!maths) return "";
+
+  const markdown = out
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/ {2,}/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+
+  /* Equations alone (or a label or two) belong on the equation paths below;
+     only a genuine explanation around the maths needs the rebuild. */
+  const prose = markdown
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/\$\$[\s\S]*?\$\$/g, " ")
+    .replace(/\$[^$\n]*\$/g, " ")
+    .replace(/\]\([^)]*\)/g, " ");
+  const words = prose.match(/[A-Za-z\u00c0-\u024f]{2,}/g) || [];
+  return words.length && markdown ? markdown : "";
+}
+
 export function hasMathDelimiters(text) {
   return /(?:^|[^\\])\$|\\\(|\\\[/.test(String(text || ""));
 }
@@ -407,7 +581,15 @@ function cleanClipboardText(text) {
 
 export function mathFromClipboard(data) {
   const plain = cleanClipboardText(data?.getData("text/plain") || "");
-  if (!plain || plain.length > 600) return "";
+  if (!plain) return "";
+
+  /* Prose pasted around equations keeps its words: the clipboard HTML is
+     rebuilt as Markdown with $…$ maths. Equation-only copies fall through
+     to the extraction below. */
+  const rich = markdownFromMathHtml(data?.getData("text/html") || "");
+  if (rich) return rich;
+
+  if (plain.length > 600) return "";
 
   /* \begin{equation} … \end{equation} (and align, matrix…) pasted bare. */
   if (/^\\begin\{[a-z*]+\}[\s\S]*\\end\{[a-z*]+\}$/i.test(plain)) {

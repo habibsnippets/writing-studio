@@ -12,7 +12,7 @@
    ============================================================ */
 
 import { STICKERS, STICKER_CATEGORIES, stickerDataUrl } from "../stickers.js";
-import { mathFromClipboard } from "../math-paste.js?v=20261122";
+import { mathFromClipboard } from "../math-paste.js?v=20261127";
 import { currentTheme, normalizeThemeOrigin, paintForTheme, themedColor, themedStroke } from "../theme-colors.js";
 import { kvGet, kvSet, kvRemove, putImageBlob, getImageBlob } from "./store.js";
 

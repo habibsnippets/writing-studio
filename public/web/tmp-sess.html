@@ -1,0 +1,19 @@
+<!doctype html><meta charset="utf-8"><body><pre id="out">pending</pre>
+<iframe id="f" src="/app.html" style="width:1300px;height:900px"></iframe>
+<script>
+const f = document.getElementById("f");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const report = [];
+f.addEventListener("load", async () => {
+  const w = f.contentWindow;
+  await sleep(2600);
+  const first = await (await fetch("/api/ping")).json().catch(() => null);
+  report.push("alive past the grace with the page open: " + !!first);
+  w.dispatchEvent(new w.Event("pagehide"));
+  await sleep(2600);
+  let gone = false;
+  try { await fetch("/api/ping", { signal: AbortSignal.timeout(600) }); } catch { gone = true; }
+  report.push("server gone after the window closed: " + gone);
+  document.getElementById("out").textContent = report.join("\n");
+});
+</script>
