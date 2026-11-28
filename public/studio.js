@@ -1232,16 +1232,33 @@ function updatePreviewChrome({ compiling = false } = {}) {
 
 el.recompileBtn?.addEventListener("click", () => renderPreview());
 
-/* Overleaf-style source sync: clicking a rendered block puts the caret on
-   the Markdown that produced it. The preview carries no source ranges, so
-   each rendered block is paired with its source line once, in document
-   order; repeated paragraphs keep their own place instead of all pointing
-   at the first copy. Embeds and images are matched by file reference. */
+/* Overleaf-style source sync: clicking (or double-clicking) a word in the
+   rendered preview puts the caret on that same word in the Markdown.
 
-const SYNC_BLOCK_SELECTOR =
-  "h1,h2,h3,h4,h5,h6,p,li,pre,blockquote,figure,img,table,.code-block";
+   The preview carries no source positions, so the clicked word is found
+   by its context instead: the words around it in the preview are aligned
+   against the words around every copy of it in the editor, and the copy
+   with the best-matching neighbourhood wins. Working word-by-word means
+   Markdown syntax, link URLs, list markers and table pipes in the source
+   are just skipped over, a repeated word lands on the copy that was
+   clicked, and edits made since the last compile only matter if they
+   touch the clicked word's immediate neighbourhood. Embeds and images are
+   matched by their file reference. */
+
 const SYNC_IGNORE_SELECTOR =
   "a,button,input,textarea,select,audio,video,iframe,canvas,svg,object,embed,summary,[role='button'],[contenteditable='true']";
+
+/* Rendered text that has no counterpart in the source: KaTeX's hidden
+   MathML copy, a code fence's language label, scripts. */
+const SYNC_SKIP_SELECTOR =
+  ".katex-mathml,.code-block-head,script,style,noscript,template,[aria-hidden='true']:not(.katex-html):not(.katex-html *)";
+
+/* Text nodes on either side of one of these never form a single word. */
+const SYNC_WORD_BREAK_SELECTOR =
+  "p,li,h1,h2,h3,h4,h5,h6,td,th,pre,blockquote,div,figure,figcaption,dt,dd,dl,ul,ol,table,thead,tbody,tfoot,tr,caption,section,article,aside,details,summary,header,footer,main,body,br,hr";
+
+const SYNC_TOKEN = /[\p{L}\p{N}]+/gu;
+const SYNC_CONTEXT = 8;
 
 /* Normalize to letters/digits + single spaces, keeping a map from each
    normalized character back to its offset in the Markdown source. */
@@ -1357,352 +1374,263 @@ function findImageOffset(source, image) {
 }
 
 function caretAtPoint(doc, x, y) {
-  if (doc.caretPositionFromPoint) {
-    const position = doc.caretPositionFromPoint(x, y);
-    if (position) return { node: position.offsetNode, offset: position.offset };
-    return null;
-  }
-  if (doc.caretRangeFromPoint) {
-    const range = doc.caretRangeFromPoint(x, y);
-    if (range) return { node: range.startContainer, offset: range.startOffset };
-  }
+  try {
+    if (doc.caretPositionFromPoint) {
+      const position = doc.caretPositionFromPoint(x, y);
+      if (position?.offsetNode) return { node: position.offsetNode, offset: position.offset };
+    }
+    if (doc.caretRangeFromPoint) {
+      const range = doc.caretRangeFromPoint(x, y);
+      if (range) return { node: range.startContainer, offset: range.startOffset };
+    }
+  } catch {}
   return null;
 }
 
-function wordAtPreviewPoint(doc, x, y, block) {
-  const caret = caretAtPoint(doc, x, y);
-  const node = caret?.node;
-  if (!node || node.nodeType !== Node.TEXT_NODE || !block.contains(node)) return "";
-
-  const value = node.nodeValue || "";
-  const isWordChar = (ch) => /[\p{L}\p{N}_'-]/u.test(ch);
-  let from = Math.min(caret.offset, value.length);
-  let to = from;
-  while (from > 0 && isWordChar(value[from - 1])) from -= 1;
-  while (to < value.length && isWordChar(value[to])) to += 1;
-  const word = value.slice(from, to);
-  return word.length >= 2 ? word : "";
+function syncTokens(text) {
+  const tokens = [];
+  for (const match of String(text).matchAll(SYNC_TOKEN)) {
+    tokens.push({ word: match[0].toLowerCase(), start: match.index, end: match.index + match[0].length });
+  }
+  return tokens;
 }
 
-/* Letters and digits only, so preview text and Markdown syntax compare
-   equal despite markers, punctuation and soft line breaks. */
-const plainText = (text) => String(text || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
-
-function plainSourceLine(line) {
-  return plainText(
-    String(line)
-      .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, "")
-      .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-      .replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, "$2")
-      .replace(/<[^>]+>/g, " ")
-      .replace(/`+/g, "")
-      .replace(/[*_~]{1,}/g, "")
-      .replace(/\$+/g, " ")
-      .replace(/\[\^[^\]]*\]/g, " ")
-  );
+/* The preview's text as one string, with each text node's place in it, so
+   a word split over several highlight spans still reads as one word. */
+function previewTextIndex(root) {
+  const doc = root.ownerDocument;
+  const segments = [];
+  let flat = "";
+  let lastBlock = null;
+  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  let node;
+  while ((node = walker.nextNode())) {
+    const parent = node.parentElement;
+    if (!parent || parent.closest(SYNC_SKIP_SELECTOR)) continue;
+    /* KaTeX lays every glyph out in its own span; the source writes them
+       with operators in between, so each one is a word of its own. */
+    const inMath = Boolean(parent.closest(".katex"));
+    const block = parent.closest(SYNC_WORD_BREAK_SELECTOR);
+    if (flat && (inMath || block !== lastBlock)) flat += " ";
+    segments.push({ node, at: flat.length });
+    flat += node.nodeValue || "";
+    lastBlock = inMath ? null : block;
+  }
+  return { flat, segments, tokens: syncTokens(flat) };
 }
 
-function previewPlainText(block) {
-  return plainText(block.innerText || block.textContent || "");
+/* Index of the preview word under the caret, or nearest to it. */
+function previewTokenAt(index, caret, target) {
+  let at = -1;
+  if (caret?.node?.nodeType === Node.TEXT_NODE) {
+    const segment = index.segments.find((entry) => entry.node === caret.node);
+    if (segment) at = segment.at + Math.min(caret.offset, (caret.node.nodeValue || "").length);
+  }
+  if (at < 0 && target) {
+    const segment = index.segments.find((entry) => target.contains(entry.node));
+    if (segment) at = segment.at;
+  }
+  if (at < 0) return -1;
+
+  let best = -1;
+  let bestDistance = Infinity;
+  index.tokens.forEach((token, i) => {
+    const distance = at < token.start ? token.start - at : at > token.end ? at - token.end : 0;
+    if (distance < bestDistance) {
+      best = i;
+      bestDistance = distance;
+    }
+  });
+  return bestDistance <= 40 ? best : -1;
 }
 
-/* Pair every rendered block with the source line that starts it. Because the
-   blocks and the source are walked in order, two identical paragraphs or
-   list items still get their own line. */
-function buildPreviewLineMap(doc) {
-  const map = new Map();
+/* Longest common subsequence of two short word lists, weighted so the
+   words right next to the clicked one count the most. */
+function contextScore(a, b) {
+  if (!a.length || !b.length) return 0;
+  const rows = a.length + 1;
+  const cols = b.length + 1;
+  const table = new Float64Array(rows * cols);
+  for (let i = 1; i < rows; i += 1) {
+    const weight = 1 / (1 + 0.15 * (i - 1));
+    for (let j = 1; j < cols; j += 1) {
+      const here = i * cols + j;
+      const diagonal = table[(i - 1) * cols + (j - 1)] + (a[i - 1] === b[j - 1] ? weight : 0);
+      table[here] = Math.max(diagonal, table[(i - 1) * cols + j], table[i * cols + (j - 1)]);
+    }
+  }
+  return table[rows * cols - 1];
+}
+
+const wordsAround = (tokens, from, step, count) => {
+  const out = [];
+  for (let i = from; i >= 0 && i < tokens.length && out.length < count; i += step) out.push(tokens[i].word);
+  return out;
+};
+
+/* The source word that best matches preview word `k`, by context. */
+function matchSourceToken(previewTokens, k, sourceTokens) {
+  const word = previewTokens[k].word;
+  const before = wordsAround(previewTokens, k - 1, -1, SYNC_CONTEXT);
+  const after = wordsAround(previewTokens, k + 1, 1, SYNC_CONTEXT);
+  /* The source has extra words (URLs, fence languages, HTML), so look a
+     little wider there. */
+  const span = SYNC_CONTEXT * 2;
+  const fraction = previewTokens.length > 1 ? k / (previewTokens.length - 1) : 0;
+
+  let best = -1;
+  let bestScore = -Infinity;
+  for (let j = 0; j < sourceTokens.length; j += 1) {
+    if (sourceTokens[j].word !== word) continue;
+    const score =
+      contextScore(before, wordsAround(sourceTokens, j - 1, -1, span)) +
+      contextScore(after, wordsAround(sourceTokens, j + 1, 1, span));
+    /* Equal neighbourhoods (true repeats) go to the copy whose place in the
+       document is closest to the clicked one. */
+    const place = sourceTokens.length > 1 ? j / (sourceTokens.length - 1) : 0;
+    const total = score - Math.abs(place - fraction) * 0.5;
+    if (total > bestScore) {
+      best = j;
+      bestScore = total;
+    }
+  }
+  return best;
+}
+
+/* Source range for the clicked preview word: the word itself when it is
+   found, else the nearest neighbour that is (for a word typed away since
+   the last compile, or a symbol the preview drew itself). */
+function sourceRangeForPreviewPoint(doc, root, point, target) {
   const source = el.editor.value;
-  const win = doc.defaultView;
-  if (!source || !win) return map;
-  const root = doc.querySelector(".prose") || doc.querySelector("article") || doc.body;
-  if (!root) return map;
-
-  const lines = source.split("\n");
-  const plain = lines.map(plainSourceLine);
-  const blocks = [...root.querySelectorAll(SYNC_BLOCK_SELECTOR)].filter(
-    (block) => !block.parentElement?.closest(SYNC_BLOCK_SELECTOR)
-  );
-
-  let cursor = 0;
-  for (const block of blocks) {
-    /* Images are looked up by their reference, not by their text. */
-    if (block.tagName === "IMG") continue;
-
-    if (block.matches("pre,.code-block")) {
-      const fence = lines.findIndex((line, index) => index >= cursor && /^\s*(`{3,}|~{3,})/.test(line));
-      if (fence < 0) continue;
-      map.set(block, fence);
-      let end = fence + 1;
-      while (end < lines.length && !/^\s*(`{3,}|~{3,})\s*$/.test(lines[end])) end += 1;
-      cursor = Math.min(lines.length, end + 1);
-      continue;
-    }
-
-    if (block.tagName === "TABLE") {
-      const row = lines.findIndex(
-        (line, index) =>
-          index >= cursor &&
-          index + 1 < lines.length &&
-          line.includes("|") &&
-          /^\s*\|?\s*:?-{2,}:?/.test(lines[index + 1])
-      );
-      if (row < 0) continue;
-      map.set(block, row);
-      let end = row + 2;
-      while (end < lines.length && lines[end].includes("|") && lines[end].trim()) end += 1;
-      cursor = end;
-      continue;
-    }
-
-    const target = previewPlainText(block);
-    if (!target) continue;
-
-    let found = -1;
-    for (let index = cursor; index < lines.length; index += 1) {
-      const probe = plain[index];
-      if (!probe) continue;
-      if (
-        probe === target ||
-        (probe.length >= 4 && target.startsWith(probe)) ||
-        (probe.length >= 10 && target.includes(probe))
-      ) {
-        found = index;
-        break;
-      }
-    }
-    if (found < 0) continue;
-
-    map.set(block, found);
-    /* A paragraph can continue over several source lines; consume them so
-       the next block starts its search below this one. */
-    let end = found;
-    let consumed = plain[found];
-    while (
-      end + 1 < lines.length &&
-      plain[end + 1] &&
-      target.startsWith(consumed + plain[end + 1])
-    ) {
-      consumed += plain[end + 1];
-      end += 1;
-    }
-    cursor = end + 1;
-  }
-
-  return map;
-}
-
-/* Where the click landed inside the rendered block: which visual line it is
-   and the text that sits before the caret on that line. */
-function previewCaretLine(block, caret) {
-  const node = caret?.node;
-  if (!node || node.nodeType !== Node.TEXT_NODE || !block.contains(node)) return null;
-
-  const walker = block.ownerDocument.createTreeWalker(
-    block,
-    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
-  );
-  /* Inside a fence every newline in a text node is a real line. */
-  const inCode = Boolean(block.querySelector("pre"));
-  let line = 0;
-  let before = "";
-  let current;
-  while ((current = walker.nextNode())) {
-    if (current.nodeType === Node.ELEMENT_NODE) {
-      if (current.tagName === "BR") {
-        line += 1;
-        before = "";
-      }
-      continue;
-    }
-    const value = current.nodeValue || "";
-    if (current === node) {
-      before += value.slice(0, Math.max(0, Math.min(caret.offset, value.length)));
-      return { line, before };
-    }
-    /* Marked prints block children on their own lines; the newlines in that
-       formatting whitespace are not lines of the rendered text. */
-    if (!inCode && !value.trim() && value.includes("\n")) continue;
-    const breaks = value.split("\n").length - 1;
-    if (breaks) {
-      line += breaks;
-      before = value.slice(value.lastIndexOf("\n") + 1);
-    } else {
-      before += value;
-    }
-  }
-  return null;
-}
-
-/* Table rows are source lines of their own: header, separator, then rows. */
-function previewSourceRow(block, target) {
-  const row = target.closest?.("tr");
-  if (!row || !block.contains(row) || row.parentElement?.tagName !== "TBODY") return -1;
-  return [...block.querySelectorAll("tbody tr")].indexOf(row);
-}
-
-/* A fence's language label is not source text; its code starts on the line
-   after the fence. */
-function previewSourceLine(block, startLine, caret, target, limit) {
-  if (block.querySelector("pre")) {
-    if (target.closest?.(".code-block-head")) return Math.min(limit, startLine + 1);
-    const caretLine = previewCaretLine(block, caret);
-    return Math.min(limit, startLine + 1 + (caretLine?.line ?? 0));
-  }
-
-  const row = previewSourceRow(block, target);
-  if (row >= 0) return Math.min(limit, startLine + 2 + row);
-
-  const caretLine = previewCaretLine(block, caret);
-  return Math.min(limit, startLine + (caretLine?.line ?? 0));
-}
-
-const WORD_CHAR = /[\p{L}\p{N}_'-]/u;
-
-/* How many times the clicked word already appeared before the caret on the
-   clicked line. A repeated word must land on the occurrence that was
-   clicked, not on the first one in the paragraph. */
-function wordOrdinal(before, word) {
-  if (!word || !before) return 0;
-  let start = before.length;
-  while (start > 0 && WORD_CHAR.test(before[start - 1])) start -= 1;
-  return before.slice(0, start).split(word).length - 1;
-}
-
-/* Offset of the wanted occurrence of `word` inside one source line, or -1. */
-function wordOffsetIn(line, word, ordinal) {
-  let from = 0;
-  for (let n = 0; n <= ordinal; n += 1) {
-    const at = line.indexOf(word, from);
-    if (at < 0) return -1;
-    if (n === ordinal) return at;
-    from = at + word.length;
-  }
-  return -1;
-}
-
-function nextMappedLine(map, startLine) {
-  let next = Infinity;
-  for (const value of map.values()) {
-    if (value > startLine && value < next) next = value;
-  }
-  return next;
-}
-
-function sourceOffsetFromPreview(doc, node, block, map, point) {
-  const source = el.editor.value;
-  const lines = source.split("\n");
-  const startLine = map.get(block);
-  if (startLine === undefined || startLine < 0 || startLine >= lines.length) return -1;
-
-  const starts = [];
-  let cursor = 0;
-  for (const line of lines) {
-    starts.push(cursor);
-    cursor += line.length + 1;
-  }
-
-  const nextLine = nextMappedLine(map, startLine);
-  const end = Number.isFinite(nextLine) && nextLine < starts.length ? starts[nextLine] : source.length;
-  const limit = Number.isFinite(nextLine) ? Math.min(lines.length - 1, nextLine - 1) : lines.length - 1;
-
+  const index = previewTextIndex(root);
+  if (!index.tokens.length) return null;
   const caret = caretAtPoint(doc, point.clientX, point.clientY);
-  const line = previewSourceLine(block, startLine, caret, node, limit);
-  const lineStart = starts[line];
-  const lineEnd = lineStart + lines[line].length;
+  const k = previewTokenAt(index, caret, target);
+  if (k < 0) return null;
+  const sourceTokens = syncTokens(source);
+  if (!sourceTokens.length) return null;
 
-  /* The exact word, at the occurrence that was clicked, saves a jump to the
-     top of a long paragraph. */
-  const word = wordAtPreviewPoint(doc, point.clientX, point.clientY, block);
-  if (word) {
-    const ordinal = wordOrdinal(previewCaretLine(block, caret)?.before || "", word);
-    const local = wordOffsetIn(lines[line], word, ordinal);
-    if (local >= 0) return lineStart + local;
-    const first = wordOffsetIn(lines[line], word, 0);
-    if (first >= 0) return lineStart + first;
-    const wider = wordOffsetIn(source.slice(lineStart, lineEnd), word, 0);
-    if (wider >= 0) return lineStart + wider;
+  const exact = matchSourceToken(index.tokens, k, sourceTokens);
+  if (exact >= 0) return { start: sourceTokens[exact].start, end: sourceTokens[exact].end, exact: true };
+
+  for (let distance = 1; distance <= SYNC_CONTEXT; distance += 1) {
+    for (const near of [k + distance, k - distance]) {
+      if (near < 0 || near >= index.tokens.length) continue;
+      const j = matchSourceToken(index.tokens, near, sourceTokens);
+      if (j < 0) continue;
+      const at = near < k ? sourceTokens[j].end : sourceTokens[j].start;
+      return { start: at, end: at, exact: false };
+    }
   }
-  return lineStart;
+  return null;
 }
 
-/* Older previews (imported HTML) carry no block map; fall back to matching
-   the block's text against the editor. */
-function legacySourceOffsetForPreviewNode(node, doc, point) {
+function sourceRangeForPreviewNode(node, doc, point) {
   const source = el.editor.value;
+  if (!source) return null;
   const root = doc.querySelector(".prose") || doc.querySelector("article") || doc.body;
-  const block = node.closest(SYNC_BLOCK_SELECTOR);
   /* The article shell (title, date, pager) is not part of the source. */
-  if (!block || !root?.contains(block)) return -1;
-  const text = (block.innerText || block.textContent || "").trim();
-  if (!text) return -1;
-
-  let fraction = 0;
-  const blocks = [...(root?.querySelectorAll(SYNC_BLOCK_SELECTOR) || [])];
-  const index = blocks.indexOf(block);
-  if (index >= 0 && blocks.length > 1) fraction = index / (blocks.length - 1);
-  const offset = findTextOffset(source, text, fraction);
-  if (offset < 0 || !point) return offset;
-
-  const word = wordAtPreviewPoint(doc, point.clientX, point.clientY, block);
-  if (!word) return offset;
-  const near = source.slice(offset, offset + Math.max(240, text.length * 2)).indexOf(word);
-  return near >= 0 ? offset + near : offset;
-}
-
-function sourceOffsetForPreviewNode(node, doc, point, map) {
-  const source = el.editor.value;
-  if (!source) return -1;
+  if (!root || !root.contains(node)) return null;
 
   const embed = node.closest("[data-obsidian-embed]");
   if (embed) {
     const target = embed.getAttribute("data-obsidian-embed") || "";
     const at = findReferenceOffset(source, target);
-    if (at >= 0) return at;
+    if (at >= 0) return { start: at, end: at, exact: false };
   }
 
   const image = node.closest("img") || node.closest("figure")?.querySelector("img");
-  if (image) return findImageOffset(source, image);
+  if (image) {
+    const at = findImageOffset(source, image);
+    return at >= 0 ? { start: at, end: at, exact: false } : null;
+  }
 
   /* Links, controls, media and drawings keep their own behavior. */
-  if (node.closest(SYNC_IGNORE_SELECTOR)) return -1;
+  if (node.closest(SYNC_IGNORE_SELECTOR)) return null;
 
-  let block = node.closest(SYNC_BLOCK_SELECTOR);
-  while (block && !map.has(block)) {
-    block = block.parentElement?.closest(SYNC_BLOCK_SELECTOR) || null;
-  }
-  if (block) {
-    const offset = sourceOffsetFromPreview(doc, node, block, map, point);
-    if (offset >= 0) return offset;
-  }
-
-  return legacySourceOffsetForPreviewNode(node, doc, point);
+  return sourceRangeForPreviewPoint(doc, root, point, node);
 }
 
-function jumpEditorToOffset(offset, { selectWord = false } = {}) {
+/* Where `offset` sits inside the textarea, in pixels from its top edge
+   (unscrolled). Long Markdown lines wrap, so counting "\n" is not enough;
+   a hidden mirror with the textarea's metrics lays the text out the same
+   way. */
+let editorMirror = null;
+function editorOffsetTop(offset) {
+  const field = el.editor;
+  const style = getComputedStyle(field);
+  if (!editorMirror) {
+    editorMirror = document.createElement("div");
+    editorMirror.setAttribute("aria-hidden", "true");
+    document.body.appendChild(editorMirror);
+  }
+  const mirror = editorMirror.style;
+  for (const prop of [
+    "boxSizing", "width", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+    "borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth", "borderStyle",
+    "fontFamily", "fontSize", "fontWeight", "fontStyle", "fontVariant", "fontStretch",
+    "lineHeight", "letterSpacing", "wordSpacing", "textIndent", "textTransform", "tabSize",
+    "overflowWrap", "wordBreak",
+  ]) {
+    mirror[prop] = style[prop];
+  }
+  mirror.position = "absolute";
+  mirror.visibility = "hidden";
+  mirror.top = "0";
+  mirror.left = "-99999px";
+  mirror.height = "auto";
+  mirror.overflow = "hidden";
+  mirror.whiteSpace = "pre-wrap";
+  if (style.overflowWrap === "normal") mirror.overflowWrap = "break-word";
+  /* The textarea's scrollbar takes width from its text. */
+  mirror.width = `${field.clientWidth + (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0)}px`;
+  if (style.boxSizing !== "border-box") {
+    mirror.width = `${field.clientWidth - (parseFloat(style.paddingLeft) || 0) - (parseFloat(style.paddingRight) || 0)}px`;
+  }
+
+  editorMirror.textContent = field.value.slice(0, offset);
+  const marker = document.createElement("span");
+  marker.textContent = "​";
+  editorMirror.appendChild(marker);
+  return marker.offsetTop - (parseFloat(style.borderTopWidth) || 0);
+}
+
+function jumpEditorToRange({ start, end, exact }, { selectWord = false } = {}) {
   const text = el.editor.value;
-  const caret = Math.max(0, Math.min(text.length, offset));
+  const caret = Math.max(0, Math.min(text.length, start));
+  let stop = caret;
 
   /* The write pane must be on screen for the jump to be visible. */
   if (state.previewFocusOn) exitPreviewFocus();
   if (state.mode === "draw") setMode("write");
 
-  /* A double click selected a word over there; select the same word here. */
-  let end = caret;
-  if (selectWord) {
-    while (end < text.length && WORD_CHAR.test(text[end])) end += 1;
+  /* A double click selected a word over there; select the same word here.
+     Like the browser's own word selection, an apostrophe inside a word
+     belongs to it and a hyphen ends it. */
+  if (selectWord && exact) {
+    stop = Math.max(caret, Math.min(text.length, end));
+    const inner = /['’]/u;
+    const letter = /[\p{L}\p{N}]/u;
+    while (stop + 1 < text.length && inner.test(text[stop]) && letter.test(text[stop + 1])) {
+      stop += 1;
+      while (stop < text.length && letter.test(text[stop])) stop += 1;
+    }
   }
 
   el.editor.focus({ preventScroll: true });
-  el.editor.setSelectionRange(caret, end);
+  el.editor.setSelectionRange(caret, stop);
 
   const style = getComputedStyle(el.editor);
   const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.6 || 24;
-  const padTop = parseFloat(style.paddingTop) || 0;
-  const line = text.slice(0, caret).split("\n").length - 1;
-  const top = padTop + line * lineHeight - el.editor.clientHeight / 2 + lineHeight;
-  el.editor.scrollTop = Math.max(0, top);
-  flashEditorLine(padTop + line * lineHeight - el.editor.scrollTop, lineHeight);
+  let top;
+  try {
+    top = editorOffsetTop(caret);
+  } catch {
+    const padTop = parseFloat(style.paddingTop) || 0;
+    top = padTop + (text.slice(0, caret).split("\n").length - 1) * lineHeight;
+  }
+  el.editor.scrollTop = Math.max(0, top - el.editor.clientHeight / 2 + lineHeight);
+  flashEditorLine(top - el.editor.scrollTop, lineHeight);
 }
 
 let sourceFlashEl = null;
@@ -1728,34 +1656,50 @@ function flashEditorLine(topInEditor, lineHeight) {
   sourceFlashEl.classList.add("is-on");
 }
 
-function initPreviewSync() {
-  const doc = el.preview.contentDocument;
-  if (!doc) return;
-  const win = doc.defaultView;
-  if (!win) return;
+/* Bound once per preview document. It runs from the iframe's own load
+   event, not a one-shot onload set by renderPreview(), so a preview that
+   finishes loading after a second compile has started still gets it. */
+const syncedPreviews = new WeakSet();
 
-  /* The preview is a fresh document after every compile, so the block map
-     is rebuilt here and kept for the clicks that follow. */
-  const map = buildPreviewLineMap(doc);
+function initPreviewSync() {
+  let doc;
+  try {
+    doc = el.preview.contentDocument;
+  } catch {
+    return;
+  }
+  const win = doc?.defaultView;
+  if (!doc || !win || syncedPreviews.has(doc)) return;
+  syncedPreviews.add(doc);
 
   const onClick = (event) => {
     /* Fullscreen has no editor beside it, so a click is deliberately inert. */
     if (state.previewFocusOn) return;
+    if (el.editor.disabled) return;
     if (event.defaultPrevented || event.button !== 0) return;
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     /* A single click that ends a text selection should not steal it. A
        double-click always selects its word, so that guard cannot apply. */
     if (event.type === "click" && event.detail === 1 && win.getSelection?.()?.toString().trim()) return;
+    /* The click of a double click repeats the dblclick's work. */
+    if (event.type === "click" && event.detail >= 2) return;
     const node = event.target;
     if (!(node instanceof win.Element)) return;
-    const offset = sourceOffsetForPreviewNode(node, doc, event, map);
-    if (offset < 0) return;
-    jumpEditorToOffset(offset, { selectWord: event.type === "dblclick" || event.detail >= 2 });
+    let range = null;
+    try {
+      range = sourceRangeForPreviewNode(node, doc, event);
+    } catch (err) {
+      console.warn("Preview sync failed", err);
+    }
+    if (!range) return;
+    jumpEditorToRange(range, { selectWord: event.type === "dblclick" });
   };
 
   doc.addEventListener("click", onClick);
   doc.addEventListener("dblclick", onClick);
 }
+
+el.preview.addEventListener("load", () => initPreviewSync());
 
 async function renderPreview() {
   if (!state.previewOn || !state.source) return;
