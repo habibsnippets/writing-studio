@@ -827,6 +827,7 @@ async function openPost(key, source = "local", anchor = "") {
   el.date.value = data.meta.dateISO || "";
   el.desc.value = data.meta.description || "";
   el.editor.value = data.markdown ?? data.legacyHtml ?? "";
+  resetEditorHistory();
   el.editor.disabled = state.legacy;
   el.toolbar.hidden = state.legacy || state.tex;
   el.saveBtn.disabled = state.legacy;
@@ -1232,12 +1233,13 @@ function updatePreviewChrome({ compiling = false } = {}) {
 el.recompileBtn?.addEventListener("click", () => renderPreview());
 
 /* Overleaf-style source sync: clicking a rendered block puts the caret on
-   the Markdown that produced it. The preview HTML has no source ranges, so
-   we match its text against the editor after stripping punctuation and
-   formatting. Embeds and images are matched by their file reference. */
+   the Markdown that produced it. The preview carries no source ranges, so
+   each rendered block is paired with its source line once, in document
+   order; repeated paragraphs keep their own place instead of all pointing
+   at the first copy. Embeds and images are matched by file reference. */
 
 const SYNC_BLOCK_SELECTOR =
-  "h1,h2,h3,h4,h5,h6,p,li,pre,blockquote,td,th,figcaption,figure,img";
+  "h1,h2,h3,h4,h5,h6,p,li,pre,blockquote,figure,img,table,.code-block";
 const SYNC_IGNORE_SELECTOR =
   "a,button,input,textarea,select,audio,video,iframe,canvas,svg,object,embed,summary,[role='button'],[contenteditable='true']";
 
@@ -1354,27 +1356,27 @@ function findImageOffset(source, image) {
   return -1;
 }
 
-function wordAtPreviewPoint(doc, x, y, block) {
-  let node = null;
-  let offset = 0;
+function caretAtPoint(doc, x, y) {
   if (doc.caretPositionFromPoint) {
     const position = doc.caretPositionFromPoint(x, y);
-    if (position) {
-      node = position.offsetNode;
-      offset = position.offset;
-    }
-  } else if (doc.caretRangeFromPoint) {
-    const range = doc.caretRangeFromPoint(x, y);
-    if (range) {
-      node = range.startContainer;
-      offset = range.startOffset;
-    }
+    if (position) return { node: position.offsetNode, offset: position.offset };
+    return null;
   }
+  if (doc.caretRangeFromPoint) {
+    const range = doc.caretRangeFromPoint(x, y);
+    if (range) return { node: range.startContainer, offset: range.startOffset };
+  }
+  return null;
+}
+
+function wordAtPreviewPoint(doc, x, y, block) {
+  const caret = caretAtPoint(doc, x, y);
+  const node = caret?.node;
   if (!node || node.nodeType !== Node.TEXT_NODE || !block.contains(node)) return "";
 
   const value = node.nodeValue || "";
   const isWordChar = (ch) => /[\p{L}\p{N}_'-]/u.test(ch);
-  let from = Math.min(offset, value.length);
+  let from = Math.min(caret.offset, value.length);
   let to = from;
   while (from > 0 && isWordChar(value[from - 1])) from -= 1;
   while (to < value.length && isWordChar(value[to])) to += 1;
@@ -1382,7 +1384,273 @@ function wordAtPreviewPoint(doc, x, y, block) {
   return word.length >= 2 ? word : "";
 }
 
-function sourceOffsetForPreviewNode(node, doc, point) {
+/* Letters and digits only, so preview text and Markdown syntax compare
+   equal despite markers, punctuation and soft line breaks. */
+const plainText = (text) => String(text || "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+
+function plainSourceLine(line) {
+  return plainText(
+    String(line)
+      .replace(/^\s{0,3}(?:#{1,6}\s+|>\s?|[-*+]\s+|\d+[.)]\s+)/, "")
+      .replace(/!\[[^\]]*\]\([^)]*\)/g, " ")
+      .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/\[\[([^\]|]*\|)?([^\]]*)\]\]/g, "$2")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/`+/g, "")
+      .replace(/[*_~]{1,}/g, "")
+      .replace(/\$+/g, " ")
+      .replace(/\[\^[^\]]*\]/g, " ")
+  );
+}
+
+function previewPlainText(block) {
+  return plainText(block.innerText || block.textContent || "");
+}
+
+/* Pair every rendered block with the source line that starts it. Because the
+   blocks and the source are walked in order, two identical paragraphs or
+   list items still get their own line. */
+function buildPreviewLineMap(doc) {
+  const map = new Map();
+  const source = el.editor.value;
+  const win = doc.defaultView;
+  if (!source || !win) return map;
+  const root = doc.querySelector(".prose") || doc.querySelector("article") || doc.body;
+  if (!root) return map;
+
+  const lines = source.split("\n");
+  const plain = lines.map(plainSourceLine);
+  const blocks = [...root.querySelectorAll(SYNC_BLOCK_SELECTOR)].filter(
+    (block) => !block.parentElement?.closest(SYNC_BLOCK_SELECTOR)
+  );
+
+  let cursor = 0;
+  for (const block of blocks) {
+    /* Images are looked up by their reference, not by their text. */
+    if (block.tagName === "IMG") continue;
+
+    if (block.matches("pre,.code-block")) {
+      const fence = lines.findIndex((line, index) => index >= cursor && /^\s*(`{3,}|~{3,})/.test(line));
+      if (fence < 0) continue;
+      map.set(block, fence);
+      let end = fence + 1;
+      while (end < lines.length && !/^\s*(`{3,}|~{3,})\s*$/.test(lines[end])) end += 1;
+      cursor = Math.min(lines.length, end + 1);
+      continue;
+    }
+
+    if (block.tagName === "TABLE") {
+      const row = lines.findIndex(
+        (line, index) =>
+          index >= cursor &&
+          index + 1 < lines.length &&
+          line.includes("|") &&
+          /^\s*\|?\s*:?-{2,}:?/.test(lines[index + 1])
+      );
+      if (row < 0) continue;
+      map.set(block, row);
+      let end = row + 2;
+      while (end < lines.length && lines[end].includes("|") && lines[end].trim()) end += 1;
+      cursor = end;
+      continue;
+    }
+
+    const target = previewPlainText(block);
+    if (!target) continue;
+
+    let found = -1;
+    for (let index = cursor; index < lines.length; index += 1) {
+      const probe = plain[index];
+      if (!probe) continue;
+      if (
+        probe === target ||
+        (probe.length >= 4 && target.startsWith(probe)) ||
+        (probe.length >= 10 && target.includes(probe))
+      ) {
+        found = index;
+        break;
+      }
+    }
+    if (found < 0) continue;
+
+    map.set(block, found);
+    /* A paragraph can continue over several source lines; consume them so
+       the next block starts its search below this one. */
+    let end = found;
+    let consumed = plain[found];
+    while (
+      end + 1 < lines.length &&
+      plain[end + 1] &&
+      target.startsWith(consumed + plain[end + 1])
+    ) {
+      consumed += plain[end + 1];
+      end += 1;
+    }
+    cursor = end + 1;
+  }
+
+  return map;
+}
+
+/* Where the click landed inside the rendered block: which visual line it is
+   and the text that sits before the caret on that line. */
+function previewCaretLine(block, caret) {
+  const node = caret?.node;
+  if (!node || node.nodeType !== Node.TEXT_NODE || !block.contains(node)) return null;
+
+  const walker = block.ownerDocument.createTreeWalker(
+    block,
+    NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT
+  );
+  /* Inside a fence every newline in a text node is a real line. */
+  const inCode = Boolean(block.querySelector("pre"));
+  let line = 0;
+  let before = "";
+  let current;
+  while ((current = walker.nextNode())) {
+    if (current.nodeType === Node.ELEMENT_NODE) {
+      if (current.tagName === "BR") {
+        line += 1;
+        before = "";
+      }
+      continue;
+    }
+    const value = current.nodeValue || "";
+    if (current === node) {
+      before += value.slice(0, Math.max(0, Math.min(caret.offset, value.length)));
+      return { line, before };
+    }
+    /* Marked prints block children on their own lines; the newlines in that
+       formatting whitespace are not lines of the rendered text. */
+    if (!inCode && !value.trim() && value.includes("\n")) continue;
+    const breaks = value.split("\n").length - 1;
+    if (breaks) {
+      line += breaks;
+      before = value.slice(value.lastIndexOf("\n") + 1);
+    } else {
+      before += value;
+    }
+  }
+  return null;
+}
+
+/* Table rows are source lines of their own: header, separator, then rows. */
+function previewSourceRow(block, target) {
+  const row = target.closest?.("tr");
+  if (!row || !block.contains(row) || row.parentElement?.tagName !== "TBODY") return -1;
+  return [...block.querySelectorAll("tbody tr")].indexOf(row);
+}
+
+/* A fence's language label is not source text; its code starts on the line
+   after the fence. */
+function previewSourceLine(block, startLine, caret, target, limit) {
+  if (block.querySelector("pre")) {
+    if (target.closest?.(".code-block-head")) return Math.min(limit, startLine + 1);
+    const caretLine = previewCaretLine(block, caret);
+    return Math.min(limit, startLine + 1 + (caretLine?.line ?? 0));
+  }
+
+  const row = previewSourceRow(block, target);
+  if (row >= 0) return Math.min(limit, startLine + 2 + row);
+
+  const caretLine = previewCaretLine(block, caret);
+  return Math.min(limit, startLine + (caretLine?.line ?? 0));
+}
+
+const WORD_CHAR = /[\p{L}\p{N}_'-]/u;
+
+/* How many times the clicked word already appeared before the caret on the
+   clicked line. A repeated word must land on the occurrence that was
+   clicked, not on the first one in the paragraph. */
+function wordOrdinal(before, word) {
+  if (!word || !before) return 0;
+  let start = before.length;
+  while (start > 0 && WORD_CHAR.test(before[start - 1])) start -= 1;
+  return before.slice(0, start).split(word).length - 1;
+}
+
+/* Offset of the wanted occurrence of `word` inside one source line, or -1. */
+function wordOffsetIn(line, word, ordinal) {
+  let from = 0;
+  for (let n = 0; n <= ordinal; n += 1) {
+    const at = line.indexOf(word, from);
+    if (at < 0) return -1;
+    if (n === ordinal) return at;
+    from = at + word.length;
+  }
+  return -1;
+}
+
+function nextMappedLine(map, startLine) {
+  let next = Infinity;
+  for (const value of map.values()) {
+    if (value > startLine && value < next) next = value;
+  }
+  return next;
+}
+
+function sourceOffsetFromPreview(doc, node, block, map, point) {
+  const source = el.editor.value;
+  const lines = source.split("\n");
+  const startLine = map.get(block);
+  if (startLine === undefined || startLine < 0 || startLine >= lines.length) return -1;
+
+  const starts = [];
+  let cursor = 0;
+  for (const line of lines) {
+    starts.push(cursor);
+    cursor += line.length + 1;
+  }
+
+  const nextLine = nextMappedLine(map, startLine);
+  const end = Number.isFinite(nextLine) && nextLine < starts.length ? starts[nextLine] : source.length;
+  const limit = Number.isFinite(nextLine) ? Math.min(lines.length - 1, nextLine - 1) : lines.length - 1;
+
+  const caret = caretAtPoint(doc, point.clientX, point.clientY);
+  const line = previewSourceLine(block, startLine, caret, node, limit);
+  const lineStart = starts[line];
+  const lineEnd = lineStart + lines[line].length;
+
+  /* The exact word, at the occurrence that was clicked, saves a jump to the
+     top of a long paragraph. */
+  const word = wordAtPreviewPoint(doc, point.clientX, point.clientY, block);
+  if (word) {
+    const ordinal = wordOrdinal(previewCaretLine(block, caret)?.before || "", word);
+    const local = wordOffsetIn(lines[line], word, ordinal);
+    if (local >= 0) return lineStart + local;
+    const first = wordOffsetIn(lines[line], word, 0);
+    if (first >= 0) return lineStart + first;
+    const wider = wordOffsetIn(source.slice(lineStart, lineEnd), word, 0);
+    if (wider >= 0) return lineStart + wider;
+  }
+  return lineStart;
+}
+
+/* Older previews (imported HTML) carry no block map; fall back to matching
+   the block's text against the editor. */
+function legacySourceOffsetForPreviewNode(node, doc, point) {
+  const source = el.editor.value;
+  const root = doc.querySelector(".prose") || doc.querySelector("article") || doc.body;
+  const block = node.closest(SYNC_BLOCK_SELECTOR);
+  /* The article shell (title, date, pager) is not part of the source. */
+  if (!block || !root?.contains(block)) return -1;
+  const text = (block.innerText || block.textContent || "").trim();
+  if (!text) return -1;
+
+  let fraction = 0;
+  const blocks = [...(root?.querySelectorAll(SYNC_BLOCK_SELECTOR) || [])];
+  const index = blocks.indexOf(block);
+  if (index >= 0 && blocks.length > 1) fraction = index / (blocks.length - 1);
+  const offset = findTextOffset(source, text, fraction);
+  if (offset < 0 || !point) return offset;
+
+  const word = wordAtPreviewPoint(doc, point.clientX, point.clientY, block);
+  if (!word) return offset;
+  const near = source.slice(offset, offset + Math.max(240, text.length * 2)).indexOf(word);
+  return near >= 0 ? offset + near : offset;
+}
+
+function sourceOffsetForPreviewNode(node, doc, point, map) {
   const source = el.editor.value;
   if (!source) return -1;
 
@@ -1399,26 +1667,19 @@ function sourceOffsetForPreviewNode(node, doc, point) {
   /* Links, controls, media and drawings keep their own behavior. */
   if (node.closest(SYNC_IGNORE_SELECTOR)) return -1;
 
-  const block = node.closest(SYNC_BLOCK_SELECTOR);
-  if (!block) return -1;
-  const text = (block.innerText || block.textContent || "").trim();
-  if (!text) return -1;
+  let block = node.closest(SYNC_BLOCK_SELECTOR);
+  while (block && !map.has(block)) {
+    block = block.parentElement?.closest(SYNC_BLOCK_SELECTOR) || null;
+  }
+  if (block) {
+    const offset = sourceOffsetFromPreview(doc, node, block, map, point);
+    if (offset >= 0) return offset;
+  }
 
-  let fraction = 0;
-  const blocks = [...(doc.body?.querySelectorAll(SYNC_BLOCK_SELECTOR) || [])];
-  const index = blocks.indexOf(block);
-  if (index >= 0 && blocks.length > 1) fraction = index / (blocks.length - 1);
-  const offset = findTextOffset(source, text, fraction);
-  if (offset < 0 || !point) return offset;
-
-  /* The exact word saves a jump to the top of a long paragraph. */
-  const word = wordAtPreviewPoint(doc, point.clientX, point.clientY, block);
-  if (!word) return offset;
-  const near = source.slice(offset, offset + Math.max(240, text.length * 2)).indexOf(word);
-  return near >= 0 ? offset + near : offset;
+  return legacySourceOffsetForPreviewNode(node, doc, point);
 }
 
-function jumpEditorToOffset(offset) {
+function jumpEditorToOffset(offset, { selectWord = false } = {}) {
   const text = el.editor.value;
   const caret = Math.max(0, Math.min(text.length, offset));
 
@@ -1426,8 +1687,14 @@ function jumpEditorToOffset(offset) {
   if (state.previewFocusOn) exitPreviewFocus();
   if (state.mode === "draw") setMode("write");
 
+  /* A double click selected a word over there; select the same word here. */
+  let end = caret;
+  if (selectWord) {
+    while (end < text.length && WORD_CHAR.test(text[end])) end += 1;
+  }
+
   el.editor.focus({ preventScroll: true });
-  el.editor.setSelectionRange(caret, caret);
+  el.editor.setSelectionRange(caret, end);
 
   const style = getComputedStyle(el.editor);
   const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.6 || 24;
@@ -1467,6 +1734,10 @@ function initPreviewSync() {
   const win = doc.defaultView;
   if (!win) return;
 
+  /* The preview is a fresh document after every compile, so the block map
+     is rebuilt here and kept for the clicks that follow. */
+  const map = buildPreviewLineMap(doc);
+
   const onClick = (event) => {
     /* Fullscreen has no editor beside it, so a click is deliberately inert. */
     if (state.previewFocusOn) return;
@@ -1477,9 +1748,9 @@ function initPreviewSync() {
     if (event.type === "click" && event.detail === 1 && win.getSelection?.()?.toString().trim()) return;
     const node = event.target;
     if (!(node instanceof win.Element)) return;
-    const offset = sourceOffsetForPreviewNode(node, doc, event);
+    const offset = sourceOffsetForPreviewNode(node, doc, event, map);
     if (offset < 0) return;
-    jumpEditorToOffset(offset);
+    jumpEditorToOffset(offset, { selectWord: event.type === "dblclick" || event.detail >= 2 });
   };
 
   doc.addEventListener("click", onClick);
@@ -1582,10 +1853,103 @@ el.editor.addEventListener("input", () => {
   markPreviewStale();
 });
 
+/* --- undo history ------------------------------------------ */
+
+/* A textarea keeps its undo stack in the document that owns focus. Moving
+   focus into the preview iframe throws that stack away, so Ctrl/Cmd+Z went
+   dead as soon as a preview was clicked. Edits the studio makes itself
+   (toolbar, Tab, pasted links) never entered the native stack at all, since
+   setRangeText() bypasses it. Keep our own stack so undo always works, and
+   group a run of typing into one step the way a plain textarea does. */
+
+const HISTORY_LIMIT = 200;
+const TYPING_GROUP_MS = 900;
+
+const editorHistory = {
+  undo: [],
+  redo: [],
+  typingAt: 0,
+  applying: false,
+};
+
+function editorSnapshot() {
+  return {
+    value: el.editor.value,
+    start: el.editor.selectionStart,
+    end: el.editor.selectionEnd,
+  };
+}
+
+function resetEditorHistory() {
+  editorHistory.undo = [];
+  editorHistory.redo = [];
+  editorHistory.typingAt = 0;
+}
+
+/* Call before changing the editor. `coalesce` folds a keystroke into the
+   run of typing that is already undoable as one step. */
+function recordEditorChange({ coalesce = false } = {}) {
+  if (editorHistory.applying) return;
+  const now = Date.now();
+  if (coalesce && now - editorHistory.typingAt < TYPING_GROUP_MS) {
+    editorHistory.typingAt = now;
+    return;
+  }
+  editorHistory.undo.push(editorSnapshot());
+  if (editorHistory.undo.length > HISTORY_LIMIT) editorHistory.undo.shift();
+  editorHistory.redo = [];
+  editorHistory.typingAt = coalesce ? now : 0;
+}
+
+function applyEditorSnapshot(snapshot) {
+  editorHistory.applying = true;
+  el.editor.value = snapshot.value;
+  const start = Math.max(0, Math.min(snapshot.value.length, snapshot.start));
+  const end = Math.max(start, Math.min(snapshot.value.length, snapshot.end));
+  el.editor.setSelectionRange(start, end);
+  editorHistory.applying = false;
+  /* Reuse the input handlers: word count, dirty mark, autosave, stale mark. */
+  el.editor.dispatchEvent(new Event("input"));
+}
+
+function undoEditor() {
+  const snapshot = editorHistory.undo.pop();
+  if (!snapshot) return false;
+  editorHistory.redo.push(editorSnapshot());
+  editorHistory.typingAt = 0;
+  applyEditorSnapshot(snapshot);
+  return true;
+}
+
+function redoEditor() {
+  const snapshot = editorHistory.redo.pop();
+  if (!snapshot) return false;
+  editorHistory.undo.push(editorSnapshot());
+  editorHistory.typingAt = 0;
+  applyEditorSnapshot(snapshot);
+  return true;
+}
+
+el.editor.addEventListener("beforeinput", (event) => {
+  if (event.isComposing) return;
+  const type = event.inputType || "";
+  const typing =
+    type === "insertText" ||
+    type === "insertCompositionText" ||
+    type === "deleteContentBackward" ||
+    type === "deleteContentForward" ||
+    type === "deleteWordBackward" ||
+    type === "deleteWordForward";
+  /* Replacing a selection or pasting is its own undo step. */
+  const replaces = el.editor.selectionStart !== el.editor.selectionEnd;
+  recordEditorChange({ coalesce: typing && !replaces });
+});
+
 /* Tab indents instead of leaving the field. A selection keeps its text: every
    touched line gains two leading spaces rather than being replaced. */
 function indentWithTab(field) {
   const { selectionStart: start, selectionEnd: end, value } = field;
+  recordEditorChange();
   if (start === end) {
     field.setRangeText("  ", start, end, "end");
     return;
@@ -1601,6 +1965,21 @@ function indentWithTab(field) {
 }
 
 el.editor.addEventListener("keydown", (event) => {
+  const mod = event.metaKey || event.ctrlKey;
+  const key = event.key.toLowerCase();
+  if (mod && !event.altKey && key === "z") {
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.shiftKey) redoEditor();
+    else undoEditor();
+    return;
+  }
+  if (mod && !event.altKey && key === "y") {
+    event.preventDefault();
+    event.stopPropagation();
+    redoEditor();
+    return;
+  }
   if (event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
   event.preventDefault();
   indentWithTab(el.editor);
@@ -1625,6 +2004,7 @@ function resolvePendingLink(mode = "plain") {
 
   const label = String(selected || "").trim();
   const text = mode === "link" ? `[${label || url}](${url})` : url;
+  recordEditorChange();
   el.editor.setRangeText(text, start, end, "end");
   el.editor.focus();
   el.editor.dispatchEvent(new Event("input"));
@@ -1655,6 +2035,7 @@ document.addEventListener("click", (event) => {
 function insert(text, selectFrom, selectTo) {
   const start = el.editor.selectionStart;
   const end = el.editor.selectionEnd;
+  recordEditorChange();
   el.editor.setRangeText(text, start, end, "end");
   if (typeof selectFrom === "number") {
     el.editor.selectionStart = start + selectFrom;
@@ -1674,6 +2055,7 @@ function surround(before, after, placeholder = "") {
 function prefixLine(prefix) {
   const start = el.editor.selectionStart;
   const lineStart = el.editor.value.lastIndexOf("\n", start - 1) + 1;
+  recordEditorChange();
   el.editor.setRangeText(prefix, lineStart, lineStart, "end");
   el.editor.focus();
   el.editor.dispatchEvent(new Event("input"));
@@ -2383,6 +2765,7 @@ function resetEditor(sectionId = null, source = state.source || null) {
   el.desc.value = "";
   el.desc.disabled = false;
   el.editor.value = "";
+  resetEditorHistory();
   el.editor.disabled = false;
   el.toolbar.hidden = false;
   el.saveBtn.disabled = false;
