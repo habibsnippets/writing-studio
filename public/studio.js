@@ -233,6 +233,7 @@ const state = {
   minutes: 1,
   noteModalMode: "note",
   noteDraftFolder: "",
+  selectedFolder: "", // folder highlighted in the sidebar after creation
   importMode: "files",
   pendingAnchor: "",
   collapsedFolders: new Set(),
@@ -497,7 +498,7 @@ function shortDate(value) {
 
 function renderNoteRow(note, depth, q) {
   if (!noteMatches(note, q)) return "";
-  const active = state.source === "note" && state.meta?.path === note.path;
+  const active = !state.selectedFolder && state.source === "note" && state.meta?.path === note.path;
   return `
     <div class="tree-row note-row" style="--depth:${depth}">
       <button class="tree-main" type="button" data-source="note" data-key="${escapeHtml(note.path)}" aria-current="${active ? "true" : "false"}">
@@ -522,9 +523,10 @@ function renderNoteTree(node, depth = 0, q = "") {
     const collapsed = !q && state.collapsedFolders.has(child.path);
     const children = renderNoteTree(child, depth + 1, q);
     const count = countTreeNotes(child);
+    const selected = state.selectedFolder === child.path;
     html += `
-      <div class="tree-row folder-row" style="--depth:${depth}" data-drop="note:${escapeHtml(child.path)}">
-        <button class="tree-main" type="button" data-action="toggle-folder" data-folder="${escapeHtml(child.path)}" aria-expanded="${collapsed ? "false" : "true"}">
+      <div class="tree-row folder-row" style="--depth:${depth}" data-folder-path="${escapeHtml(child.path)}" data-drop="note:${escapeHtml(child.path)}">
+        <button class="tree-main" type="button" data-action="toggle-folder" data-folder="${escapeHtml(child.path)}" aria-expanded="${collapsed ? "false" : "true"}" aria-current="${selected ? "true" : "false"}">
           ${ICON.chevron}
           ${ICON.folder}
           <span class="tree-name">${escapeHtml(child.name)}</span>
@@ -546,7 +548,7 @@ function renderLocalItem(post, q) {
   const match = !q || String(post.title || "").toLowerCase().includes(q) || String(post.slug || "").toLowerCase().includes(q);
   if (!match) return "";
   const pinMark = `<svg class="pin-mark" viewBox="0 0 16 16" aria-hidden="true"><path d="M10.4 2.2 13.8 5.6l-1.6.6-3.1 3.1.4 3.4-5.2-5.2 3.4.4 3.1-3.1Z"/><path d="m5.7 10.3-2.9 2.9"/></svg>`;
-  const active = state.source === "local" && state.meta?.slug === post.slug;
+  const active = !state.selectedFolder && state.source === "local" && state.meta?.slug === post.slug;
   const archived = post.archivedFrom ? "archived · " : "";
   return `
     <div class="tree-row note-row">
@@ -570,7 +572,7 @@ function renderSiteItem(post, q) {
     String(post.slug || "").toLowerCase().includes(q) ||
     String(post.path || "").toLowerCase().includes(q);
   if (!match) return "";
-  const active = state.source === "site" && state.meta?.id === post.id;
+  const active = !state.selectedFolder && state.source === "site" && state.meta?.id === post.id;
   return `
     <button class="item" type="button" data-source="site" data-key="${escapeHtml(post.id)}" aria-current="${active ? "true" : "false"}">
       <span class="item-title">${escapeHtml(post.title)}</span>
@@ -705,6 +707,41 @@ function persistCollapsedGroups() {
   } catch {}
 }
 
+function cssEscape(value) {
+  return window.CSS?.escape ? CSS.escape(value) : String(value).replace(/["\\]/g, "\\$&");
+}
+
+/* New folders and notes are revealed in the sidebar: their parent groups
+   and folders open and the row scrolls into view, so a deep vault never
+   requires hunting for what was just created. */
+function expandNoteSidebarPath(path) {
+  let prefix = "";
+  for (const part of String(path || "").split("/").filter(Boolean)) {
+    prefix = prefix ? `${prefix}/${part}` : part;
+    state.collapsedFolders.delete(prefix);
+  }
+  state.collapsedGroups.delete("notes");
+  persistCollapsed();
+  persistCollapsedGroups();
+}
+
+function revealNoteSidebar(selector) {
+  const scroll = () => {
+    const row = el.list.querySelector(selector);
+    if (row) row.scrollIntoView({ block: "nearest" });
+    return !!row;
+  };
+  renderList();
+  requestAnimationFrame(() => {
+    if (scroll() || !el.search.value) return;
+    /* An active filter can hide the new row, so clear it to keep the
+       freshly created folder or note in view. */
+    el.search.value = "";
+    renderList();
+    requestAnimationFrame(scroll);
+  });
+}
+
 async function handleListAction(button) {
   const action = button.dataset.action;
   if (action === "toggle-group") {
@@ -813,6 +850,7 @@ async function openPost(key, source = "local", anchor = "") {
   }
 
   state.source = source;
+  state.selectedFolder = "";
   state.meta = data.meta;
   rememberLastDocument(key, source);
   state.legacy = source === "note" ? false : data.readOnly === true || (data.markdown === null && !!data.legacyHtml);
@@ -1908,6 +1946,26 @@ function indentWithTab(field) {
   field.selectionEnd = lineStart + indented.length;
 }
 
+/* Enter keeps the current line's indentation, and repeats a Markdown list
+   marker (bullets, or the next number), so typed lists flow without
+   retyping the prefix. */
+function continueLineOnEnter(field) {
+  const { selectionStart: start, selectionEnd: end, value } = field;
+  const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+  const line = value.slice(lineStart, start);
+  const indent = (line.match(/^[ \t]*/) || [""])[0];
+  const rest = line.slice(indent.length);
+  const bullet = rest.match(/^([-*+])[ \t]+/);
+  const numbered = rest.match(/^(\d+)([.)])[ \t]+/);
+  if (!indent && !bullet && !numbered) return false;
+
+  const marker = bullet ? `${bullet[1]} ` : numbered ? `${Number(numbered[1]) + 1}${numbered[2]} ` : "";
+  recordEditorChange();
+  field.setRangeText(`\n${indent}${marker}`, start, end, "end");
+  field.dispatchEvent(new Event("input"));
+  return true;
+}
+
 el.editor.addEventListener("keydown", (event) => {
   const mod = event.metaKey || event.ctrlKey;
   const key = event.key.toLowerCase();
@@ -1922,6 +1980,11 @@ el.editor.addEventListener("keydown", (event) => {
     event.preventDefault();
     event.stopPropagation();
     redoEditor();
+    return;
+  }
+  if (event.key === "Enter" && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    if (event.isComposing) return;
+    if (continueLineOnEnter(el.editor)) event.preventDefault();
     return;
   }
   if (event.key !== "Tab" || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -2681,6 +2744,7 @@ async function removeOpenNote() {
 
 function resetEditor(sectionId = null, source = state.source || null) {
   state.source = source;
+  state.selectedFolder = "";
   state.meta = null;
   state.legacy = false;
   state.tex = false;
@@ -4216,6 +4280,9 @@ async function createInlineFolder() {
       persistCollapsed();
     }
     await refreshList();
+    state.selectedFolder = data.path;
+    expandNoteSidebarPath(data.path);
+    revealNoteSidebar(`[data-folder-path="${cssEscape(data.path)}"]`);
     el.noteFolder.innerHTML = folderOptions(data.path);
     el.noteFolder.value = data.path;
     resetInlineFolder();
@@ -4270,6 +4337,8 @@ async function createNoteFromModal() {
     });
     await refreshList();
     await openPost(data.meta.path, "note");
+    expandNoteSidebarPath(data.meta.folder || "");
+    revealNoteSidebar(`[data-source="note"][data-key="${cssEscape(data.meta.path)}"]`);
     closeNoteModal();
     toast("Private note created");
   } catch (err) {
@@ -4299,6 +4368,9 @@ async function createFolderFromModal() {
       persistCollapsed();
     }
     await refreshList();
+    state.selectedFolder = data.path;
+    expandNoteSidebarPath(data.path);
+    revealNoteSidebar(`[data-folder-path="${cssEscape(data.path)}"]`);
     closeNoteModal();
     toast(`Folder “${data.name}” created`);
   } catch (err) {
