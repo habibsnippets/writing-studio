@@ -772,6 +772,22 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
   100% { opacity: 0; }
 }
 
+/* --- fullscreen focus mode ----------------------------------- */
+
+/* Ctrl/Cmd+Shift+F gives the active Write or Draw pane the whole viewport.
+   The pane keeps its own toolbar, so its controls stay reachable. */
+.app.focus-mode .rail,
+.app.focus-mode .topbar { display: none !important; }
+
+/* Focused writing is for the source, as in the desktop studio; the preview
+   has its own fullscreen presentation. It comes back when focus mode ends. */
+.app.focus-mode .write-body {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.app.focus-mode .preview { display: none; }
+.app.focus-mode #noteBody { border-right: 0; }
+
 /* --- fullscreen preview -------------------------------------- */
 
 .app.preview-focus .rail,

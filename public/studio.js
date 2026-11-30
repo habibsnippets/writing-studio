@@ -1927,13 +1927,18 @@ el.editor.addEventListener("beforeinput", (event) => {
   recordEditorChange({ coalesce: typing && !replaces });
 });
 
-/* Tab indents instead of leaving the field. A selection keeps its text: every
-   touched line gains two leading spaces rather than being replaced. */
+/* Tab indents instead of leaving the field. The whole current line moves, its
+   list marker included, so a bullet nests inside the one above rather than
+   collecting spaces where the caret happened to be. A selection keeps its
+   text: every touched line gains two leading spaces rather than being
+   replaced. */
 function indentWithTab(field) {
   const { selectionStart: start, selectionEnd: end, value } = field;
   recordEditorChange();
   if (start === end) {
-    field.setRangeText("  ", start, end, "end");
+    const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+    field.setRangeText("  ", lineStart, lineStart, "end");
+    field.selectionStart = field.selectionEnd = start + 2;
     return;
   }
   const lineStart = value.lastIndexOf("\n", start - 1) + 1;
