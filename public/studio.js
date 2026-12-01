@@ -1953,7 +1953,8 @@ function indentWithTab(field) {
 
 /* Enter keeps the current line's indentation, and repeats a Markdown list
    marker (bullets, or the next number), so typed lists flow without
-   retyping the prefix. */
+   retyping the prefix. Enter on an item that is still empty ends the list
+   instead: the marker is removed and the line becomes plain text. */
 function continueLineOnEnter(field) {
   const { selectionStart: start, selectionEnd: end, value } = field;
   const lineStart = value.lastIndexOf("\n", start - 1) + 1;
@@ -1964,9 +1965,19 @@ function continueLineOnEnter(field) {
   const numbered = rest.match(/^(\d+)([.)])[ \t]+/);
   if (!indent && !bullet && !numbered) return false;
 
-  const marker = bullet ? `${bullet[1]} ` : numbered ? `${Number(numbered[1]) + 1}${numbered[2]} ` : "";
+  /* A bare marker with nothing before or after the caret is an empty item;
+     dropping its marker leaves a normal line and no new bullet. */
+  const emptyItem = start === end &&
+    (start >= value.length || value[start] === "\n") &&
+    /^([-*+]|\d+[.)])[ \t]*$/.test(rest);
+
   recordEditorChange();
-  field.setRangeText(`\n${indent}${marker}`, start, end, "end");
+  if (emptyItem) {
+    field.setRangeText("", lineStart, start, "end");
+  } else {
+    const marker = bullet ? `${bullet[1]} ` : numbered ? `${Number(numbered[1]) + 1}${numbered[2]} ` : "";
+    field.setRangeText(`\n${indent}${marker}`, start, end, "end");
+  }
   field.dispatchEvent(new Event("input"));
   return true;
 }
