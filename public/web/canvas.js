@@ -2271,7 +2271,7 @@ export function mountCanvas(opts = {}) {
     for (const item of state.elements) {
       item.strokeTheme = normalizeThemeOrigin(item.strokeTheme);
       item.fillTheme = normalizeThemeOrigin(item.fillTheme);
-      if (item.type === "text") refreshTextSize(item);
+      if (item.type === "text") markMathText(item);
       if (item.type === "line" || item.type === "arrow") {
         item.pathStyle = pathStyleOf(item);
         if (!ARROWHEADS.includes(item.startArrowhead)) item.startArrowhead = "none";
@@ -3058,8 +3058,25 @@ export function mountCanvas(opts = {}) {
   const richPending = new Map();
   const richKey = (item) => [item.text, item.fontSize, item.fontFamily, themedStroke(item)].join("\u0001");
 
+  /* Text typed into the canvas takes the same rich path as a pasted
+     equation when it carries $…$ or $$…$$ maths: markMathText flips the
+     element to a rendered bitmap, and flips it back to plain glyphs when
+     the delimiters are removed again. */
+  function markMathText(item) {
+    const hasMath = MATH_RE.test(item.text || "");
+    if (hasMath && !item.rich) item.rich = true;
+    if (!hasMath && item.rich) {
+      item.rich = false;
+      richCache.delete(item.id);
+      richPending.delete(item.id);
+    }
+    if (item.rich) ensureRichRender(item);
+    else refreshTextSize(item);
+  }
+
   function ensureRichRender(item) {
     const key = richKey(item);
+    if (richCache.get(item.id)?.key === key) return;
     if (richPending.get(item.id) === key) return;
     richPending.set(item.id, key);
     mathTextToImage(item.text, item.stroke, { fontSize: item.fontSize, fontFamily: item.fontFamily })
@@ -3075,23 +3092,32 @@ export function mountCanvas(opts = {}) {
         render();
         scheduleSave();
       })
-      .catch((err) => notify(err.message || "Could not render the equation"));
+      .catch((err) => {
+        /* A bitmap of older text must not keep standing in for what the
+           writer just typed; fall back to the source until a retry works. */
+        if (richCache.get(item.id)?.key !== key) richCache.delete(item.id);
+        notify(err.message || "Could not render the equation");
+        render();
+      });
   }
 
   function drawRichText(g, item) {
     const entry = richCache.get(item.id);
     const resizing = state.action?.kind === "resize" && state.action.item === item;
     if ((!entry || entry.key !== richKey(item)) && !resizing) ensureRichRender(item);
-    /* Keep showing the previous bitmap until the new one is ready. */
-    if (!entry?.img || !entry.img.complete || !entry.img.naturalWidth) return;
+    /* Keep showing the previous bitmap until the new one is ready. Before
+       the first one exists (or if rendering failed) the source text is
+       still more useful than an empty gap. */
+    if (!entry?.img || !entry.img.complete || !entry.img.naturalWidth) {
+      drawPlainText(g, item);
+      return;
+    }
     g.imageSmoothingEnabled = true;
     g.imageSmoothingQuality = "high";
     g.drawImage(entry.img, item.x, item.y, item.w, item.h);
   }
 
-  function drawText(g, item) {
-    if (!item.text) return;
-    if (item.rich) return drawRichText(g, item);
+  function drawPlainText(g, item) {
     const { lines } = textMetrics(item);
     g.font = fontSpec(item);
     g.fillStyle = item.stroke;
@@ -3102,6 +3128,12 @@ export function mountCanvas(opts = {}) {
     for (let i = 0; i < lines.length; i++) {
       g.fillText(lines[i], x, item.y + i * lh);
     }
+  }
+
+  function drawText(g, item) {
+    if (!item.text) return;
+    if (item.rich) return drawRichText(g, item);
+    drawPlainText(g, item);
   }
 
   function drawImageElement(g, item) {
@@ -4331,7 +4363,7 @@ export function mountCanvas(opts = {}) {
     }
 
     item.text = value;
-    refreshTextSize(item);
+    markMathText(item);
     /* Keep a freshly typed label selected. Clicking the style panel blurs
        the editor and commits the text before the click reaches the panel,
        so without the selection the panel would close and its buttons would
