@@ -609,6 +609,7 @@ writing-studio/
 │   ├── canvas.css
 │   ├── canvas.js              # Diagram and PDF annotation engine
 │   ├── desktop.html           # writingstudio.in/desktop (desktop downloads)
+│   ├── desktop.js             # Latest-release links and platform detection
 │   ├── index.html             # Online studio page (writingstudio.in root)
 │   ├── main.js                # Article runtime
 │   ├── studio.css

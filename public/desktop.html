@@ -29,7 +29,7 @@
   <section class="intro" aria-labelledby="intro-title">
     <div class="desktop-coming">
       <span class="desktop-coming-label">Desktop App</span>
-      <span class="desktop-coming-status">Latest release</span>
+      <span class="desktop-coming-status" id="releaseBadge">Latest release</span>
     </div>
 
     <h1 id="intro-title">The whole studio, in a native window.</h1>
@@ -54,49 +54,59 @@
       there carry the version number.
     </p>
 
-    <div class="download-grid">
-      <article class="download-card">
+    <div class="download-grid" id="downloadGrid">
+      <article class="download-card" data-platform="windows">
+        <span class="download-badge" hidden>Recommended for your system</span>
         <span class="download-platform">Windows</span>
         <p class="download-meta">Windows 10/11 · 64-bit</p>
-        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest">Installer (.exe)</a>
+        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest" data-asset="-Setup-x64.exe">Installer (.exe)</a>
         <p class="download-file">
-          <code>Writing-Studio-&lt;version&gt;-Setup-x64.exe</code>
+          <code data-file="-Setup-x64.exe">Writing-Studio-&lt;version&gt;-Setup-x64.exe</code>
         </p>
         <p class="download-file">
-          Portable: <code>Writing-Studio-&lt;version&gt;-Portable-x64.exe</code> — runs without installing.
+          Portable: <a class="download-text" href="https://github.com/habibsnippets/writing-studio/releases/latest" data-asset="-Portable-x64.exe">no-install .exe</a> — runs straight from the folder.
         </p>
       </article>
 
-      <article class="download-card">
+      <article class="download-card" data-platform="mac" data-arch="arm64">
+        <span class="download-badge" hidden>Recommended for your system</span>
         <span class="download-platform">macOS</span>
         <p class="download-meta">Apple Silicon (M-series)</p>
-        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest">Disk image (.dmg)</a>
+        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest" data-asset="-mac-arm64.dmg">Disk image (.dmg)</a>
         <p class="download-file">
-          <code>Writing-Studio-&lt;version&gt;-mac-arm64.dmg</code> — a <code>.zip</code> is published beside it.
+          <code data-file="-mac-arm64.dmg">Writing-Studio-&lt;version&gt;-mac-arm64.dmg</code> — <a class="download-text" href="https://github.com/habibsnippets/writing-studio/releases/latest" data-asset="-mac-arm64.zip">.zip</a> is published beside it.
         </p>
       </article>
 
-      <article class="download-card">
+      <article class="download-card" data-platform="mac" data-arch="x64">
+        <span class="download-badge" hidden>Recommended for your system</span>
         <span class="download-platform">macOS</span>
         <p class="download-meta">Intel</p>
-        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest">Disk image (.dmg)</a>
+        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest" data-asset="-mac-x64.dmg">Disk image (.dmg)</a>
         <p class="download-file">
-          <code>Writing-Studio-&lt;version&gt;-mac-x64.dmg</code> — a <code>.zip</code> is published beside it.
+          <code data-file="-mac-x64.dmg">Writing-Studio-&lt;version&gt;-mac-x64.dmg</code> — <a class="download-text" href="https://github.com/habibsnippets/writing-studio/releases/latest" data-asset="-mac-x64.zip">.zip</a> is published beside it.
         </p>
       </article>
 
-      <article class="download-card">
+      <article class="download-card" data-platform="linux">
+        <span class="download-badge" hidden>Recommended for your system</span>
         <span class="download-platform">Linux</span>
         <p class="download-meta">64-bit</p>
-        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest">AppImage</a>
+        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest" data-asset="-linux-x86_64.AppImage">AppImage</a>
         <p class="download-file">
-          <code>Writing-Studio-&lt;version&gt;-linux-x86_64.AppImage</code> — <code>chmod +x</code> it, then run.
+          <code data-file="-linux-x86_64.AppImage">Writing-Studio-&lt;version&gt;-linux-x86_64.AppImage</code> — <code>chmod +x</code> it, then run.
         </p>
         <p class="download-file">
-          Also published: <code>.deb</code> and <code>.rpm</code> packages.
+          Packages: <a class="download-text" href="https://github.com/habibsnippets/writing-studio/releases/latest" data-asset=".deb">.deb</a>
+          · <a class="download-text" href="https://github.com/habibsnippets/writing-studio/releases/latest" data-asset=".rpm">.rpm</a>
         </p>
       </article>
     </div>
+
+    <p class="note" id="chipHint" hidden>
+      On a Mac and not sure which chip? Apple menu → <strong>About This Mac</strong>:
+      “Apple M…” means Apple Silicon, “Intel” means the Intel build.
+    </p>
   </section>
 
   <section class="section" aria-labelledby="first-launch-title">
@@ -165,5 +175,6 @@
   <a href="https://github.com/habibsnippets/writing-studio/blob/main/LICENSE">MIT license</a>
 </footer>
 
+<script src="desktop.js"></script>
 </body>
 </html>

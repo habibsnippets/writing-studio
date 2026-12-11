@@ -177,6 +177,21 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round
 }
 .brand img { width: 20px; height: 20px; }
 
+.rail-top-link {
+  margin-left: auto;
+  color: var(--fg-faint);
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.06em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.rail-top-link:hover { color: var(--fg); }
+
+/* The link takes the auto margin, so the chip sits beside it. */
+.rail-top-link + .chip { margin-left: 0; }
+
 .chip {
   margin-left: auto;
   padding: 1px 7px;

@@ -253,6 +253,7 @@ code {
 }
 
 .download-card {
+  position: relative;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -260,6 +261,35 @@ code {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--wash);
+}
+
+.download-card.is-recommended {
+  border-color: var(--accent);
+  background: rgba(11, 98, 196, 0.045);
+}
+
+.download-badge {
+  align-self: flex-start;
+  margin-bottom: 2px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-family: var(--mono);
+  font-size: 9px;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.download-text {
+  color: var(--fg-dim);
+  text-decoration: none;
+  border-bottom: 1px solid var(--line-hi);
+}
+
+.download-text:hover {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
 }
 
 .download-platform {
