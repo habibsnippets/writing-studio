@@ -98,7 +98,7 @@ The exact file names for a release are always listed on that page.
 | `WIN_CSC_LINK` | Base64 of an Authenticode `.p12` |
 | `WIN_CSC_KEY_PASSWORD` | Password for that `.p12` |
 
-Until those certificates and credentials are added, releases stay unsigned and the warnings above apply.
+Until those certificates and credentials are added, releases stay unsigned and the warnings above apply. Step-by-step instructions for creating and installing them are in [`docs/code-signing.md`](docs/code-signing.md).
 
 **Verifying a download.** Every release carries a `SHA256SUMS.txt`. Compare it with `sha256sum Writing-Studio-<version>-…` (`shasum -a 256` on macOS) before running an installer.
 
@@ -608,7 +608,7 @@ writing-studio/
 │   ├── app.html               # Local studio shell
 │   ├── canvas.css
 │   ├── canvas.js              # Diagram and PDF annotation engine
-│   ├── desktop.html           # writingstudio.in/desktop (desktop app coming soon)
+│   ├── desktop.html           # writingstudio.in/desktop (desktop downloads)
 │   ├── index.html             # Online studio page (writingstudio.in root)
 │   ├── main.js                # Article runtime
 │   ├── studio.css

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Desktop app — Writing Studio</title>
-<meta name="description" content="The native Writing Studio desktop app is coming soon. Until it ships, the online studio at writingstudio.in has the full writing and diagram experience.">
+<meta name="description" content="Download the Writing Studio desktop app for Windows, macOS and Linux. The same calm editor, diagram canvas, PDF annotation and private notes, in a native window.">
 <meta name="theme-color" content="#faf4e6">
 <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://api.fontshare.com" crossorigin>
@@ -29,53 +29,120 @@
   <section class="intro" aria-labelledby="intro-title">
     <div class="desktop-coming">
       <span class="desktop-coming-label">Desktop App</span>
-      <span class="desktop-coming-status">Coming soon</span>
+      <span class="desktop-coming-status">Latest release</span>
     </div>
 
-    <h1 id="intro-title">A native Writing Studio is on its way.</h1>
+    <h1 id="intro-title">The whole studio, in a native window.</h1>
     <p class="lede">
-      The desktop app brings Writing Studio out of the browser tab: the same calm editor,
-      diagram canvas, PDF annotation, and private notes, wrapped in a native window for
-      Linux, macOS, and Windows — with your writing kept as plain files on your own disk.
-    </p>
-    <p class="lede">
-      It is still being built. Until it ships, the online studio is the full experience:
-      Markdown, the complete diagram canvas, and PDF annotation, all in one browser tab.
-    </p>
-
-    <p class="cta-row">
-      <a class="cta" href="/">Open the online studio</a>
+      The same calm editor, diagram canvas, PDF annotation and private notes you use in the
+      browser — now with your writing kept as plain files on your own disk instead of in a
+      browser tab. No account, no cloud, no telemetry.
     </p>
     <p class="note">
-      No install and no account. Notes and drawings are saved in this browser, on this device.
+      Every download is on the
+      <a href="https://github.com/habibsnippets/writing-studio/releases/latest">GitHub Releases page</a>,
+      which lists the exact file names, sizes and a <code>SHA256SUMS.txt</code> for verification.
+      Installed copies update themselves.
     </p>
   </section>
 
-  <section class="section" aria-labelledby="desktop-title">
-    <h2 id="desktop-title">What the desktop build adds</h2>
+  <section class="section" aria-labelledby="download-title">
+    <h2 id="download-title">Download</h2>
     <p class="section-note">
-      A real folder on disk instead of browser storage, so a library can grow beyond one tab
-      and be opened by any editor. The local-first ideas stay the same: no account, no cloud,
-      no database, and no telemetry.
+      Pick your platform. Windows and Linux ship one 64-bit build; macOS ships separate
+      Intel and Apple Silicon builds. Each link opens the latest release — the file names
+      there carry the version number.
     </p>
-    <div class="desktop-coming">
-      <span class="desktop-coming-label">Desktop App</span>
-      <span class="desktop-coming-status">Coming soon</span>
+
+    <div class="download-grid">
+      <article class="download-card">
+        <span class="download-platform">Windows</span>
+        <p class="download-meta">Windows 10/11 · 64-bit</p>
+        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest">Installer (.exe)</a>
+        <p class="download-file">
+          <code>Writing-Studio-&lt;version&gt;-Setup-x64.exe</code>
+        </p>
+        <p class="download-file">
+          Portable: <code>Writing-Studio-&lt;version&gt;-Portable-x64.exe</code> — runs without installing.
+        </p>
+      </article>
+
+      <article class="download-card">
+        <span class="download-platform">macOS</span>
+        <p class="download-meta">Apple Silicon (M-series)</p>
+        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest">Disk image (.dmg)</a>
+        <p class="download-file">
+          <code>Writing-Studio-&lt;version&gt;-mac-arm64.dmg</code> — a <code>.zip</code> is published beside it.
+        </p>
+      </article>
+
+      <article class="download-card">
+        <span class="download-platform">macOS</span>
+        <p class="download-meta">Intel</p>
+        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest">Disk image (.dmg)</a>
+        <p class="download-file">
+          <code>Writing-Studio-&lt;version&gt;-mac-x64.dmg</code> — a <code>.zip</code> is published beside it.
+        </p>
+      </article>
+
+      <article class="download-card">
+        <span class="download-platform">Linux</span>
+        <p class="download-meta">64-bit</p>
+        <a class="download-btn" href="https://github.com/habibsnippets/writing-studio/releases/latest">AppImage</a>
+        <p class="download-file">
+          <code>Writing-Studio-&lt;version&gt;-linux-x86_64.AppImage</code> — <code>chmod +x</code> it, then run.
+        </p>
+        <p class="download-file">
+          Also published: <code>.deb</code> and <code>.rpm</code> packages.
+        </p>
+      </article>
     </div>
   </section>
 
-  <section class="section" aria-labelledby="first-run-title">
-    <h2 id="first-run-title">The first start</h2>
+  <section class="section" aria-labelledby="first-launch-title">
+    <h2 id="first-launch-title">First launch</h2>
     <p class="section-note">
-      When it arrives, Writing Studio will create its store in the folder you chose and seed a
-      generic “Welcome to Writing Studio” article, so the studio opens with something to read.
-      Nothing is ever overwritten.
+      The published builds are not code-signed yet, so your system will ask you to confirm
+      the first time. This is expected; the warning disappears once certificates are added
+      to the release pipeline.
+    </p>
+    <ul class="folders">
+      <li>
+        <code>macOS</code>
+        <span>Right-click the app, choose <strong>Open</strong>, then confirm. If macOS claims it is “damaged”, run <code>xattr -dr com.apple.quarantine "/Applications/Writing Studio.app"</code>.</span>
+      </li>
+      <li>
+        <code>Windows</code>
+        <span>SmartScreen shows “Windows protected your PC”. Choose <strong>More info</strong> → <strong>Run anyway</strong>.</span>
+      </li>
+      <li>
+        <code>Linux</code>
+        <span>Mark the AppImage executable first. Without FUSE, run it with <code>--appimage-extract-and-run</code>.</span>
+      </li>
+    </ul>
+  </section>
+
+  <section class="section" aria-labelledby="storage-title">
+    <h2 id="storage-title">Where your writing lives</h2>
+    <p class="section-note">
+      On first start the app creates its store in your Documents folder and seeds a generic
+      “Welcome to Writing Studio” article. Nothing is ever overwritten, and installing a newer
+      version over an older one leaves that folder alone.
     </p>
     <ul class="folders">
       <li><code>content/</code><span>your publishable local blog</span></li>
       <li><code>data/notes/</code><span>your private note vault</span></li>
       <li><code>dist/</code><span>generated static pages</span></li>
     </ul>
+  </section>
+
+  <section class="section" aria-labelledby="verify-title">
+    <h2 id="verify-title">Verifying a download</h2>
+    <p class="section-note">
+      Every release carries a <code>SHA256SUMS.txt</code>. Compare it with
+      <code>sha256sum Writing-Studio-…</code> on Linux and Windows,
+      or <code>shasum -a 256</code> on macOS, before running an installer.
+    </p>
   </section>
 
   <section class="section author" aria-labelledby="author-title">
@@ -92,6 +159,8 @@
   <a href="/">Online studio</a>
   <span aria-hidden="true">·</span>
   <a href="https://github.com/habibsnippets/writing-studio">GitHub</a>
+  <span aria-hidden="true">·</span>
+  <a href="https://github.com/habibsnippets/writing-studio/releases/latest">Releases</a>
   <span aria-hidden="true">·</span>
   <a href="https://github.com/habibsnippets/writing-studio/blob/main/LICENSE">MIT license</a>
 </footer>

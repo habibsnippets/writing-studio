@@ -245,6 +245,65 @@ code {
   text-transform: uppercase;
 }
 
+/* ── Downloads ─────────────────────────────────────────────── */
+.download-grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+}
+
+.download-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px 18px 18px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--wash);
+}
+
+.download-platform {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.download-meta {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--fg-faint);
+}
+
+.download-btn {
+  align-self: flex-start;
+  margin: 4px 0 2px;
+  padding: 7px 13px;
+  border: 1px solid var(--line-hi);
+  border-radius: 6px;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: border-color 0.2s, color 0.2s;
+}
+
+.download-btn:hover {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.download-file {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--fg-faint);
+}
+
+.download-file code {
+  color: var(--fg-dim);
+  overflow-wrap: anywhere;
+}
+
 /* ── First run ─────────────────────────────────────────────── */
 .folders {
   margin: 0;
