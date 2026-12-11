@@ -751,6 +751,56 @@ function flashEditorLine(topInEditor, lineHeight) {
   sourceFlashEl.classList.add("is-on");
 }
 
+/* Top of the visual row that holds the caret, in pixels from the top of the
+   unscrolled editor. Long lines wrap, so counting "\n" is not enough: a
+   hidden mirror with the textarea's metrics lays the text out the same way. */
+let editorMirror = null;
+
+function editorRowTop(offset, style, lineHeight) {
+  if (!editorMirror) {
+    editorMirror = document.createElement("div");
+    editorMirror.setAttribute("aria-hidden", "true");
+    document.body.appendChild(editorMirror);
+  }
+
+  const mirror = editorMirror.style;
+  for (const prop of [
+    "paddingTop", "paddingRight", "paddingBottom", "paddingLeft",
+    "fontFamily", "fontSize", "fontWeight", "fontStyle", "fontStretch", "fontVariant",
+    "fontKerning", "fontFeatureSettings", "fontVariationSettings", "textRendering",
+    "lineHeight", "letterSpacing", "wordSpacing", "textIndent", "textTransform", "textAlign",
+    "direction", "tabSize", "wordBreak", "lineBreak",
+  ]) {
+    mirror[prop] = style[prop];
+  }
+  mirror.position = "fixed";
+  mirror.top = "0";
+  mirror.left = "-99999px";
+  mirror.visibility = "hidden";
+  mirror.pointerEvents = "none";
+  mirror.whiteSpace = "pre-wrap";
+  mirror.overflowWrap = "break-word";
+  mirror.boxSizing = "border-box";
+  /* clientWidth leaves out the scrollbar, which takes width from the text. */
+  mirror.width = `${noteBody.clientWidth}px`;
+
+  /* The rest of the caret's line is laid out too: without it, a word that
+     wraps as a whole would be measured on the row above. */
+  const text = noteBody.value;
+  const lineEnd = text.indexOf("\n", offset);
+  const rest = text.slice(offset, lineEnd < 0 ? text.length : lineEnd);
+  const after = document.createTextNode(rest || "\u200b");
+  editorMirror.replaceChildren(text.slice(0, offset), after);
+
+  const range = document.createRange();
+  range.setStart(after, 0);
+  range.setEnd(after, 1);
+  const glyph = range.getBoundingClientRect();
+  const top = glyph.top + glyph.height / 2 - lineHeight / 2 - editorMirror.getBoundingClientRect().top;
+  editorMirror.textContent = "";
+  return top;
+}
+
 let lastJump = { offset: -1, at: 0 };
 
 function jumpNoteBodyToOffset(offset) {
@@ -770,10 +820,9 @@ function jumpNoteBodyToOffset(offset) {
 
   const style = getComputedStyle(noteBody);
   const lineHeight = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.78 || 24;
-  const padTop = parseFloat(style.paddingTop) || 0;
-  const line = text.slice(0, caret).split("\n").length - 1;
-  noteBody.scrollTop = Math.max(0, padTop + line * lineHeight - noteBody.clientHeight / 2 + lineHeight / 2);
-  flashEditorLine(padTop + line * lineHeight - noteBody.scrollTop, lineHeight);
+  const top = editorRowTop(caret, style, lineHeight);
+  noteBody.scrollTop = Math.max(0, top - noteBody.clientHeight / 2 + lineHeight / 2);
+  flashEditorLine(top - noteBody.scrollTop, lineHeight);
 }
 
 function onPreviewClick(event) {
