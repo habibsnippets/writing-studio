@@ -1,6 +1,6 @@
 {
   "name": "writing-studio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "A local-first writing studio for Markdown, diagrams, PDF annotation, private notes, and GitHub Pages publishing.",
   "keywords": [
     "writing",
