@@ -37,6 +37,10 @@ const IMAGE_DB_STORE = "images";
 const IMAGE_DB_PREFIX = "idb:";
 const STICKER_DRAG_TYPE = "application/x-writing-studio-sticker";
 const PDF_JS_ROOT = "/node_modules/pdfjs-dist/";
+/* PDF.js "legacy" build: same version with polyfills. The modern build needs
+   features such as Math.sumPrecise that the desktop app's Chromium lacks; without
+   them a PDF's embedded fonts fail to load and other fonts are used. */
+const PDF_JS_BUILD = `${PDF_JS_ROOT}legacy/build/`;
 const PDF_MAX_PAGES = 20;
 /* PDF pages are shown at up to 660 CSS px wide. Render them at 2x that
    width so the page stays crisp on Retina screens and in 2x exports without
@@ -150,6 +154,15 @@ function mulberry32(seed) {
 
 const measureCanvas = document.createElement("canvas");
 const measureCtx = measureCanvas.getContext("2d");
+
+/* Use this for every canvas whose pixels are read back (imported PDF pages,
+   exports, resized images). willReadFrequently keeps the bitmap in ordinary
+   memory instead of on the GPU. Some GPU paths, such as Chrome with Vulkan
+   turned on, lose a fill that covers the whole canvas before the pixels are
+   read, which turned white pages and paper backgrounds black. */
+function readbackContext(canvas, opts = {}) {
+  return canvas.getContext("2d", { ...opts, willReadFrequently: true });
+}
 
 const fontFor = (el) => FONTS[el.fontFamily] || FONTS.sans;
 const fontSpec = (el) => `${el.fontSize}px ${fontFor(el)}`;
@@ -1138,7 +1151,9 @@ export function mountCanvas(opts = {}) {
 
   /* An earlier PDF import could save pages with a black background. Those
      bitmaps cannot be repaired, so remove them once so the user can import
-     the PDF again with the fixed renderer. */
+     the PDF again with the fixed renderer. Pages from the fixed renderer
+     carry pdfMeta.cpuRendered and are never touched: if one of those is
+     dark, the PDF itself is dark (a slide deck, for example). */
   function looksLikeBlackPdfPage(img) {
     if (!img || !img.naturalWidth || !img.naturalHeight) return false;
     try {
@@ -1146,7 +1161,7 @@ export function mountCanvas(opts = {}) {
       const probe = document.createElement("canvas");
       probe.width = size;
       probe.height = size;
-      const g = probe.getContext("2d", { willReadFrequently: true });
+      const g = readbackContext(probe);
       g.drawImage(img, 0, 0, size, size);
       const data = g.getImageData(0, 0, size, size).data;
       let dark = 0;
@@ -1166,7 +1181,8 @@ export function mountCanvas(opts = {}) {
   }
 
   async function repairDarkPdfPages() {
-    const pages = state.elements.filter((item) => item.type === "image" && item.pdfMeta && item.src);
+    const suspect = (item) => item.type === "image" && item.pdfMeta && !item.pdfMeta.cpuRendered && item.src;
+    const pages = state.elements.filter(suspect);
     if (pages.length < 2) return;
     const sceneKey = state.key;
     const checks = await Promise.all(pages.map(async (item) => {
@@ -1175,9 +1191,7 @@ export function mountCanvas(opts = {}) {
       return state.key === sceneKey && looksLikeBlackPdfPage(img) ? item.id : null;
     }));
     if (state.key !== sceneKey) return;
-    const live = new Set(state.elements
-      .filter((item) => item.type === "image" && item.pdfMeta)
-      .map((item) => item.id));
+    const live = new Set(state.elements.filter(suspect).map((item) => item.id));
     const hits = checks.filter((id) => id && live.has(id));
     if (hits.length < 2 || hits.length < live.size * 0.6) return;
     const drop = new Set(hits);
@@ -1216,7 +1230,7 @@ export function mountCanvas(opts = {}) {
           const copy = document.createElement("canvas");
           copy.width = w;
           copy.height = h;
-          const g = copy.getContext("2d");
+          const g = readbackContext(copy);
           g.imageSmoothingQuality = "high";
           g.drawImage(img, 0, 0, w, h);
           let out = src;
@@ -1300,7 +1314,7 @@ export function mountCanvas(opts = {}) {
       const out = document.createElement("canvas");
       out.width = SIDE;
       out.height = SIDE;
-      const c2d = out.getContext("2d");
+      const c2d = readbackContext(out);
       if (!c2d) throw new Error("This browser cannot build stickers");
       c2d.beginPath();
       if (typeof c2d.roundRect === "function") {
@@ -1731,7 +1745,7 @@ export function mountCanvas(opts = {}) {
     const out = document.createElement("canvas");
     out.width = w * scale;
     out.height = h * scale;
-    const g = out.getContext("2d");
+    const g = readbackContext(out);
     g.drawImage(img, 0, 0);
     /* inlined fonts can finish decoding just after the first paint */
     await new Promise((r) => setTimeout(r, 80));
@@ -1819,9 +1833,9 @@ export function mountCanvas(opts = {}) {
 
   function loadPdfjs() {
     if (!pdfjsPromise) {
-      pdfjsPromise = import(`${PDF_JS_ROOT}build/pdf.min.mjs`)
+      pdfjsPromise = import(`${PDF_JS_BUILD}pdf.min.mjs`)
         .then((lib) => {
-          lib.GlobalWorkerOptions.workerSrc = `${PDF_JS_ROOT}build/pdf.worker.min.mjs`;
+          lib.GlobalWorkerOptions.workerSrc = `${PDF_JS_BUILD}pdf.worker.min.mjs`;
           return lib;
         })
         .catch((err) => {
@@ -2150,7 +2164,7 @@ export function mountCanvas(opts = {}) {
           const bitmap = document.createElement("canvas");
           bitmap.width = Math.max(1, Math.round(viewport.width));
           bitmap.height = Math.max(1, Math.round(viewport.height));
-          const g = bitmap.getContext("2d", { alpha: false });
+          const g = readbackContext(bitmap, { alpha: false });
           g.fillStyle = "#ffffff";
           g.fillRect(0, 0, bitmap.width, bitmap.height);
           await page.render({ canvasContext: g, viewport }).promise;
@@ -2250,6 +2264,7 @@ export function mountCanvas(opts = {}) {
           pageNum: page.pageNum,
           textItems: page.textItems || [],
           fileName: pdf.file?.name || "document.pdf",
+          cpuRendered: true,
         },
       };
       y += h + gap;
@@ -4613,7 +4628,7 @@ export function mountCanvas(opts = {}) {
     const out = document.createElement("canvas");
     out.width = Math.max(1, Math.round(rect.w * s));
     out.height = Math.max(1, Math.round(rect.h * s));
-    const g = out.getContext("2d");
+    const g = readbackContext(out);
     g.imageSmoothingEnabled = true;
     g.imageSmoothingQuality = "high";
     g.setTransform(s, 0, 0, s, -rect.x * s, -rect.y * s);

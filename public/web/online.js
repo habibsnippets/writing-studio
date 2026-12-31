@@ -6,7 +6,7 @@
    canvas engine is the same one the local app uses.
    ============================================================ */
 
-import { mountCanvas } from "./canvas.js?v=20261230";
+import { mountCanvas } from "./canvas.js?v=20261231";
 import { initPadLink } from "./pad-link.js?v=20261124j";
 import { mathFromClipboard } from "../math-paste.js?v=20261127";
 import {

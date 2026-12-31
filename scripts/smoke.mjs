@@ -133,7 +133,7 @@ async function main() {
       check(`static asset ${asset}`, res.status === 200, `status ${res.status}`);
     }
 
-    const pdfjs = await fetch(base + "/node_modules/pdfjs-dist/build/pdf.min.mjs");
+    const pdfjs = await fetch(base + "/node_modules/pdfjs-dist/legacy/build/pdf.min.mjs");
     check("pdf.js module is reachable", pdfjs.status === 200, `status ${pdfjs.status}`);
 
     const posts = await get("/api/posts");
@@ -175,7 +175,7 @@ async function main() {
     });
     check("Windows-reserved slugs are refused", reserved.status === 400, `status ${reserved.status}`);
 
-    const worker = await fetch(base + "/node_modules/pdfjs-dist/build/pdf.worker.min.mjs");
+    const worker = await fetch(base + "/node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs");
     check("pdf.js worker is reachable", worker.status === 200, `status ${worker.status}`);
 
     const article = await get("/writing/smoke-test/");
