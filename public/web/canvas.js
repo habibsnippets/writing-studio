@@ -1100,6 +1100,61 @@ export function mountCanvas(opts = {}) {
     return img.complete && img.naturalWidth ? img : null;
   }
 
+  /* An earlier PDF import could save pages with a black background. Those
+     bitmaps cannot be repaired, so remove them once so the user can import
+     the PDF again with the fixed renderer. */
+  function looksLikeBlackPdfPage(img) {
+    if (!img || !img.naturalWidth || !img.naturalHeight) return false;
+    try {
+      const size = 32;
+      const probe = document.createElement("canvas");
+      probe.width = size;
+      probe.height = size;
+      const g = probe.getContext("2d", { willReadFrequently: true });
+      g.drawImage(img, 0, 0, size, size);
+      const data = g.getImageData(0, 0, size, size).data;
+      let dark = 0;
+      let bright = 0;
+      const total = size * size;
+      for (let i = 0; i < data.length; i += 4) {
+        const r = data[i];
+        const gg = data[i + 1];
+        const b = data[i + 2];
+        if (r < 28 && gg < 28 && b < 28) dark++;
+        else if (r > 215 && gg > 215 && b > 215) bright++;
+      }
+      return dark / total > 0.6 && bright / total < 0.08;
+    } catch {
+      return false;
+    }
+  }
+
+  async function repairDarkPdfPages() {
+    const pages = state.elements.filter((item) => item.type === "image" && item.pdfMeta && item.src);
+    if (pages.length < 2) return;
+    const sceneKey = state.key;
+    const checks = await Promise.all(pages.map(async (item) => {
+      const { img, ready } = imageEntry(item.src);
+      await Promise.race([ready, new Promise((resolve) => setTimeout(resolve, 3000))]);
+      return state.key === sceneKey && looksLikeBlackPdfPage(img) ? item.id : null;
+    }));
+    if (state.key !== sceneKey) return;
+    const live = new Set(state.elements
+      .filter((item) => item.type === "image" && item.pdfMeta)
+      .map((item) => item.id));
+    const hits = checks.filter((id) => id && live.has(id));
+    if (hits.length < 2 || hits.length < live.size * 0.6) return;
+    const drop = new Set(hits);
+    state.elements = state.elements.filter((item) => !drop.has(item.id));
+    for (const id of drop) state.selected.delete(id);
+    resetHistory();
+    syncStyleUI();
+    updateUI();
+    render();
+    scheduleSave();
+    notify(`Removed ${drop.size} dark PDF page${drop.size === 1 ? "" : "s"} from an earlier import. Import the PDF again to get clean pages.`, 7000);
+  }
+
   function readClipboardImage(file) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -1974,6 +2029,7 @@ export function mountCanvas(opts = {}) {
         data,
         cMapUrl: `${PDF_JS_ROOT}cmaps/`,
         cMapPacked: true,
+        iccUrl: `${PDF_JS_ROOT}iccs/`,
         standardFontDataUrl: `${PDF_JS_ROOT}standard_fonts/`,
         wasmUrl: `${PDF_JS_ROOT}wasm/`,
       }).promise;
@@ -2307,6 +2363,7 @@ export function mountCanvas(opts = {}) {
     updateUI();
     setStatus(data ? "saved" : "new drawing", data ? "saved" : "dirty");
     render();
+    repairDarkPdfPages();
   }
 
   /* Switching notes is asynchronous because the scene comes from IndexedDB.
